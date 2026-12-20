@@ -414,7 +414,17 @@ function App() {
   return (
     <>
       <header>
-        <h1>AnchorDiff</h1>
+        <div class="row spread">
+          <h1>AnchorDiff</h1>
+          <button
+            class="btn quiet help"
+            type="button"
+            title="Open the tutorial in a new tab"
+            onClick={() => void chrome.tabs.create({ url: chrome.runtime.getURL("tutorial/index.html") })}
+          >
+            Tutorial
+          </button>
+        </div>
         <div class="tabs" role="tablist">
           {tabs.map(([id, label]) => (
             <button key={id} type="button" role="tab" aria-selected={tab === id} onClick={() => setTab(id)}>

@@ -17,6 +17,14 @@ const targets = [
     jsx: "automatic",
     jsxImportSource: "preact",
   },
+  {
+    ...common,
+    entryPoints: ["src/tutorial/main.tsx"],
+    outfile: "dist/tutorial/main.js",
+    format: "esm",
+    jsx: "automatic",
+    jsxImportSource: "preact",
+  },
 ];
 
 async function copyStatic() {
@@ -25,6 +33,9 @@ async function copyStatic() {
   await cp("icons", "dist/icons", { recursive: true });
   await cp("src/sidepanel/index.html", "dist/sidepanel/index.html");
   await cp("src/sidepanel/styles.css", "dist/sidepanel/styles.css");
+  await mkdir("dist/tutorial", { recursive: true });
+  await cp("src/tutorial/index.html", "dist/tutorial/index.html");
+  await cp("src/tutorial/tutorial.css", "dist/tutorial/tutorial.css");
 }
 
 await rm("dist", { recursive: true, force: true });

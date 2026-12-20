@@ -1,0 +1,69 @@
+/* Tutorial page: one reading column; the practice "browser" sits under the step it belongs to. */
+body { font-size: 15px; line-height: 1.55; }
+#app { display: block; max-width: 860px; margin: 0 auto; padding: 28px 20px 56px; }
+
+.top { display: flex; align-items: center; gap: 12px; margin-bottom: 20px; }
+.top img { width: 36px; height: 36px; }
+.top h1 { font-size: 20px; margin: 0; }
+.top .muted { margin-left: auto; }
+
+ol.steps { list-style: none; display: flex; flex-wrap: wrap; gap: 6px; padding: 0; margin: 0 0 22px; }
+ol.steps button {
+  appearance: none; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer;
+  border: 1px solid var(--line); background: var(--surface); color: var(--muted);
+  border-radius: 999px; padding: 5px 12px; display: inline-flex; gap: 7px; align-items: center;
+}
+ol.steps button .n {
+  width: 18px; height: 18px; border-radius: 50%; background: var(--chip); color: var(--text);
+  font-size: 11px; display: inline-grid; place-items: center; font-variant-numeric: tabular-nums;
+}
+ol.steps button[aria-current="step"] { color: var(--text); border-color: var(--accent); }
+ol.steps button[aria-current="step"] .n { background: var(--accent); color: var(--accent-text); }
+ol.steps button.done .n { background: var(--good); color: var(--surface); }
+
+.step > h2 {
+  font-size: 24px; line-height: 1.25; margin: 0 0 10px; text-transform: none; letter-spacing: 0;
+  color: var(--text); font-weight: 700; text-wrap: balance;
+}
+.step > p, .step li { max-width: 68ch; }
+.step > p { margin: 0 0 12px; }
+.step ol.do, .step ul.do { margin: 0 0 14px; padding-left: 22px; display: flex; flex-direction: column; gap: 6px; }
+.step .card { margin: 0 0 14px; max-width: 68ch; }
+.step img.inline { width: 18px; height: 18px; vertical-align: -3px; }
+kbd {
+  font: 600 12px var(--mono); background: var(--chip); border: 1px solid var(--line);
+  border-radius: 4px; padding: 1px 5px;
+}
+
+.actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 14px 0; }
+.actions .hint { color: var(--muted); font-size: 13px; }
+.btn.big { padding: 9px 16px; font-size: 14px; }
+
+/* Practice browser */
+.browser { border: 1px solid var(--line); border-radius: 10px; background: var(--surface); overflow: hidden; margin: 6px 0 14px; }
+.browser .bar {
+  display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--line);
+  background: var(--bg); font-size: 12.5px; color: var(--muted);
+}
+.browser .bar .url { flex: 1; background: var(--surface); border: 1px solid var(--line); border-radius: 999px; padding: 3px 12px; font-family: var(--mono); font-size: 12px; }
+.stage { position: relative; background: var(--chip); }
+.viewport { height: 380px; overflow-y: auto; margin: 0 auto; background: var(--surface); transition: width .25s ease; width: 100%; }
+.viewport.narrow { width: 58%; border-inline: 1px solid var(--line); }
+@media (prefers-reduced-motion: reduce) { .viewport { transition: none; } }
+.viewport article { padding: 20px 28px 60px; font-size: 15px; line-height: 1.6; }
+.viewport article h3 { font-size: 22px; margin: 0 0 12px; }
+.viewport article h4 { font-size: 16px; margin: 22px 0 8px; }
+.viewport article p { margin: 0 0 12px; }
+.viewport article pre { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; overflow-x: auto; font: 12.5px/1.5 var(--mono); margin: 0 0 12px; }
+.viewport article .edited { box-shadow: -3px 0 0 var(--warn); padding-left: 10px; margin-left: -13px; }
+.away {
+  position: absolute; inset: 0; display: grid; place-items: center; text-align: center;
+  background: color-mix(in srgb, var(--bg) 92%, transparent); color: var(--muted); font-weight: 600;
+}
+
+.result { display: flex; flex-direction: column; gap: 10px; margin: 0 0 14px; max-width: 68ch; }
+.nav { display: flex; justify-content: space-between; gap: 8px; margin-top: 26px; padding-top: 16px; border-top: 1px solid var(--line); }
+
+table.facts { border-collapse: collapse; width: 100%; max-width: 68ch; margin: 0 0 14px; font-size: 14px; }
+table.facts th, table.facts td { text-align: left; vertical-align: top; padding: 7px 10px 7px 0; border-bottom: 1px solid var(--line); }
+table.facts th { white-space: nowrap; color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .05em; }

@@ -10,6 +10,7 @@ import { createAnchorStore } from "../shared/storage";
 
 const CONTENT_SCRIPT_ID = "anchordiff-content";
 const CONTENT_SCRIPT_FILE = "content.js";
+const TUTORIAL_PAGE = "tutorial/index.html";
 const ALARM_DAILY = "prune-daily";
 const ALARM_SOON = "prune-soon";
 /** Digests above this are refused rather than stored (the extraction cap keeps real ones far below). */
@@ -66,9 +67,11 @@ async function syncContentScripts(): Promise<void> {
   }
 }
 
-chrome.runtime.onInstalled.addListener(() => {
+chrome.runtime.onInstalled.addListener((details) => {
   void ensureDailyAlarm();
   void syncContentScripts();
+  // First install only (not updates): show the tutorial. It can be reopened from the side panel.
+  if (details.reason === "install") void chrome.tabs.create({ url: chrome.runtime.getURL(TUTORIAL_PAGE) });
 });
 chrome.runtime.onStartup.addListener(() => {
   void ensureDailyAlarm();

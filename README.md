@@ -20,8 +20,11 @@ Open `chrome://extensions`, enable Developer mode, choose **Load unpacked** and 
 | `npm test` | Unit tests (vitest) |
 | `npm run check` | Lint, test and build |
 | `npm run icons` | Regenerate `icons/*.png` |
+| `npm run package` | Check, build and zip `dist/` for the Chrome Web Store |
 
 ## Using it
+
+A hands-on tutorial opens after installation and can be reopened from **Tutorial** at the top of the side panel.
 
 Clicking the toolbar icon opens the side panel and activates AnchorDiff on that tab (`activeTab`; nothing else is granted). To have positions saved and restored without clicking, grant site access from the panel, for one site or all sites. Access can be removed again under Settings.
 
@@ -51,7 +54,12 @@ src/content/     entry point, HTML/reader capture + restore, diff engine, grace 
 src/pdf/         PDF fingerprint, pdf.js adapter, built-in viewer adapter
 src/background/  service worker: message routing, content-script registration, prune alarms
 src/sidepanel/   Preact UI
+src/tutorial/    First-run tutorial; its practice steps run the real capture/restore/diff code
 tests/           doc-key, quote-matcher, diff-engine, storage, grace window
 ```
 
 Anchors are stored in `chrome.storage.local`, block digests in IndexedDB. Defaults: 500 anchors, 25 MB, 180-day expiry, least recently used evicted first (`DEFAULT_LIMITS` in `src/shared/storage.ts`).
+
+## Publishing
+
+`PRIVACY.md` is the privacy policy; `store-assets/` has the icon, screenshots and promo tile.

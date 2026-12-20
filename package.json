@@ -1,6 +1,6 @@
 {
   "name": "anchordiff",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Local-first Chrome extension that remembers reading anchors and summarises what changed since you left.",
   "license": "MIT",
@@ -12,7 +12,8 @@
     "lint": "tsc --noEmit",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "check": "npm run lint && npm test && npm run build"
+    "check": "npm run lint && npm test && npm run build",
+    "package": "npm run check && node scripts/package.mjs"
   },
   "devDependencies": {
     "@types/chrome": "^0.3.10",
