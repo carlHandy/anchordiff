@@ -10,9 +10,11 @@ Local only: no backend, no accounts, no telemetry, no network requests except re
 
 ## Install
 
-No clone or build needed.
-
 ### Chrome (116+)
+
+Install it from the [Chrome Web Store](https://chromewebstore.google.com/detail/anchordiff/pbpngfmceiiejkmbkjbiahbmdllfinbf): choose **Add to Chrome**. Updates arrive automatically.
+
+**Manual install from a release zip.** No clone or build needed; useful for trying a version before it reaches the store.
 
 1. Download `anchordiff-<version>.zip` from the [latest release](https://github.com/carlHandy/anchordiff/releases/latest).
 2. Unzip it into a folder you will keep; Chrome loads the extension from that folder each time it starts.
