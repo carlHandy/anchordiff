@@ -6,8 +6,10 @@ import {
   classifyChange,
   diffDigests,
   extractBlocks,
+  inheritVolatile,
+  maskNumbers,
+  maskedHash,
   summarizeDigest,
-  volatileSuccessors,
 } from "../src/content/diff-engine";
 import { findArticleContainer } from "../src/content/reader-detect";
 import type { DiffSummary, DocDigest } from "../src/shared/types";
@@ -347,44 +349,137 @@ describe("large documents", () => {
   });
 });
 
-describe("volatileSuccessors", () => {
-  const digest = (paragraphs: string[], volatile?: string[]): DocDigest => ({
-    v: 1,
-    paragraphs,
-    headings: [],
-    code: [],
-    container: { kind: "article", sig: "article:article" },
-    ...(volatile && { volatile }),
+describe("number masking", () => {
+  it("reads the same when only numbers differ", () => {
+    expect(maskNumbers("Published 3 hours ago · 1,204 views")).toBe(maskNumbers("Published 11 hours ago · 987 views"));
+    expect(maskNumbers("Updated 12:04:59")).toBe(maskNumbers("Updated 9:15:00"));
   });
 
-  it("is empty when nothing is known to rewrite itself", () => {
-    expect(volatileSuccessors(digest(["a", "b"]), ["a", "x"])).toEqual([]);
+  it("ignores the plural after a number", () => {
+    expect(maskNumbers("1 hour ago, 1 comment")).toBe(maskNumbers("3 hours ago, 12 comments"));
   });
 
-  it("keeps a volatile paragraph that has not changed", () => {
-    expect(volatileSuccessors(digest(["a", "clock1", "b"], ["clock1"]), ["a", "clock1", "b"])).toEqual(["clock1"]);
+  it("still tells different words apart", () => {
+    expect(maskNumbers("3 hours ago")).not.toBe(maskNumbers("3 days ago"));
   });
 
-  it("finds the new text in the same slot", () => {
-    expect(volatileSuccessors(digest(["a", "clock1", "b"], ["clock1"]), ["a", "clock2", "b"])).toEqual(["clock2"]);
+  it("is kept only for short paragraphs with a number in them", () => {
+    expect(maskedHash("Published 3 hours ago")).toBeDefined();
+    expect(maskedHash("No numbers in this line")).toBeUndefined();
+    expect(maskedHash(`In 2024 ${"a long sentence of prose ".repeat(12)}`)).toBeUndefined();
+  });
+
+  it("is stored in the digest by paragraph index", () => {
+    const d = buildDigest(
+      [
+        { kind: "heading", hash: "h", text: "Chapter 1" },
+        { kind: "paragraph", hash: "a", text: "Plain prose without figures." },
+        { kind: "paragraph", hash: "b", text: "Seen by 1,204 readers" },
+      ],
+      { kind: "article", sig: "article:article" },
+    );
+    expect(d.masked).toEqual({ 1: maskedHash("Seen by 1,204 readers") });
+    expect(buildDigest([{ kind: "paragraph", hash: "a" }], { kind: "body", sig: "body:body" }).masked).toBeUndefined();
+  });
+});
+
+describe("inheritVolatile", () => {
+  const TEXT: Record<string, string> = {
+    a: "First paragraph of ordinary prose that never changes between visits.",
+    b: "Second paragraph of ordinary prose that never changes between visits.",
+    c: "Third paragraph of ordinary prose that never changes between visits.",
+    clock1: "Live now: 4120 readers, updated 10:00:01",
+    clock2: "Live now: 4388 readers, updated 10:07:42",
+    song1: "Now playing: Blue in Green",
+    song2: "Now playing: So What, again",
+    stamp1: "Published 3 hours ago · 1,204 views",
+    stamp2: "Published 5 hours ago · 1,377 views",
+    stamp3: "Published 1 hour ago · 2,010 views",
+    words2: "Published by the night desk this morning",
+    fresh: "A brand new paragraph the author added where the live line used to be, which is real news for the reader and must be counted.",
+  };
+  const cur = (...ids: string[]) => ids.map((hash) => ({ hash, text: TEXT[hash]! }));
+  const digest = (ids: string[], over: Partial<DocDigest> = {}): DocDigest => {
+    const masked: Record<number, string> = {};
+    ids.forEach((id, i) => {
+      const m = maskedHash(TEXT[id]!);
+      if (m) masked[i] = m;
+    });
+    return { v: 1, paragraphs: ids, headings: [], code: [], container: { kind: "article", sig: "article:article" }, masked, ...over };
+  };
+  const ref = (id: string, over: object = {}) => ({ hash: id, len: TEXT[id]!.length, masked: maskedHash(TEXT[id]!), ...over });
+  const volatile = (r: ReturnType<typeof inheritVolatile>) => [...r.volatile.keys()];
+
+  it("knows nothing without a record", () => {
+    const r = inheritVolatile(digest(["a", "b"], { masked: undefined }), cur("a", "c"));
+    expect([volatile(r), r.suspects]).toEqual([[], []]);
+  });
+
+  it("finds the new text of a volatile paragraph in the same slot", () => {
+    const base = digest(["a", "clock1", "b"], { volatile: [ref("clock1")] });
+    expect(volatile(inheritVolatile(base, cur("a", "clock2", "b")))).toEqual(["clock2"]);
   });
 
   it("finds it at the start and the end of the document", () => {
-    expect(volatileSuccessors(digest(["clock1", "a", "b"], ["clock1"]), ["clock2", "a", "b"])).toEqual(["clock2"]);
-    expect(volatileSuccessors(digest(["a", "b", "clock1"], ["clock1"]), ["a", "b", "clock2"])).toEqual(["clock2"]);
+    expect(volatile(inheritVolatile(digest(["clock1", "a", "b"], { volatile: [ref("clock1")] }), cur("clock2", "a", "b")))).toEqual(["clock2"]);
+    expect(volatile(inheritVolatile(digest(["a", "b", "clock1"], { volatile: [ref("clock1")] }), cur("a", "b", "clock2")))).toEqual(["clock2"]);
   });
 
-  it("finds adjacent volatile paragraphs through the nearest surviving neighbours", () => {
-    const base = digest(["a", "views1", "clock1", "b"], ["views1", "clock1"]);
-    expect(volatileSuccessors(base, ["a", "views2", "clock2", "b"])).toEqual(["views2", "clock2"]);
+  it("accepts a successor whose words changed when its length is close", () => {
+    const base = digest(["a", "song1", "b"], { volatile: [ref("song1")] });
+    expect(volatile(inheritVolatile(base, cur("a", "song2", "b")))).toEqual(["song2"]);
   });
 
-  it("does not pick a paragraph that was already there", () => {
-    // The clock line is gone; what now follows "a" is old text, not its successor.
-    expect(volatileSuccessors(digest(["a", "clock1", "b"], ["clock1"]), ["a", "b"])).toEqual([]);
+  it("does not take a new paragraph that merely stands in the slot", () => {
+    const base = digest(["a", "clock1", "b"], { volatile: [ref("clock1")] });
+    expect(volatile(inheritVolatile(base, cur("a", "fresh", "b")))).toEqual([]);
+    // Not even when the stored element path leads to it.
+    expect(volatile(inheritVolatile(digest(["a", "clock1", "b"], { volatile: [ref("clock1", { path: "p" })] }), cur("a", "fresh", "b"), () => 1))).toEqual([]);
   });
 
-  it("gives up when the surroundings are gone too", () => {
-    expect(volatileSuccessors(digest(["a", "clock1", "b"], ["clock1"]), ["x", "y", "z"])).toEqual([]);
+  it("does not take text that was already there", () => {
+    const base = digest(["a", "clock1", "b"], { volatile: [ref("clock1")] });
+    expect(volatile(inheritVolatile(base, cur("a", "b")))).toEqual([]);
+  });
+
+  it("prefers the stored element path to the neighbours", () => {
+    // Everything around the line was rewritten, so only the path can find it.
+    const base = digest(["a", "clock1", "b"], { volatile: [ref("clock1", { path: "#live" })] });
+    const now = cur("c", "clock2");
+    expect(volatile(inheritVolatile(base, now))).toEqual([]);
+    expect(volatile(inheritVolatile(base, now, (path) => (path === "#live" ? 1 : -1)))).toEqual(["clock2"]);
+  });
+
+  it("still reads the hash-only form", () => {
+    expect(volatile(inheritVolatile(digest(["a", "clock1", "b"], { volatile: ["clock1"] }), cur("a", "clock2", "b")))).toEqual(["clock2"]);
+  });
+
+  it("forgets a volatile paragraph that has stopped changing", () => {
+    const visit = (idle?: number) => inheritVolatile(digest(["a", "clock1", "b"], { volatile: [ref("clock1", { idle })] }), cur("a", "clock1", "b"));
+    expect([...visit().volatile]).toEqual([["clock1", 1]]);
+    expect([...visit(1).volatile]).toEqual([["clock1", 2]]);
+    expect([...visit(2).volatile]).toEqual([]);
+    // A change resets the count.
+    const changed = inheritVolatile(digest(["a", "clock1", "b"], { volatile: [ref("clock1", { idle: 2 })] }), cur("a", "clock2", "b"));
+    expect([...changed.volatile]).toEqual([["clock2", 0]]);
+  });
+
+  it("suspects a paragraph that changed in numbers only, and counts it this once", () => {
+    const r = inheritVolatile(digest(["a", "stamp1", "b"]), cur("a", "stamp2", "b"));
+    expect([volatile(r), r.suspects]).toEqual([[], ["stamp2"]]);
+  });
+
+  it("makes it volatile when it does so again on the next visit", () => {
+    const r = inheritVolatile(digest(["a", "stamp2", "b"], { suspects: ["stamp2"] }), cur("a", "stamp3", "b"));
+    expect([volatile(r), r.suspects]).toEqual([["stamp3"], []]);
+  });
+
+  it("needs both signals", () => {
+    // Changed twice, but in words the second time: never numbers-only twice running.
+    const words = inheritVolatile(digest(["a", "stamp2", "b"], { suspects: ["stamp2"] }), cur("a", "words2", "b"));
+    expect([volatile(words), words.suspects]).toEqual([[], []]);
+    // Numbers-only, but only once: a suspect that then stays the same is dropped by the next digest.
+    const once = inheritVolatile(digest(["a", "stamp2", "b"], { suspects: ["stamp2"] }), cur("a", "stamp2", "b"));
+    expect([volatile(once), once.suspects]).toEqual([[], []]);
   });
 });

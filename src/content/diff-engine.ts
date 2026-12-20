@@ -1,5 +1,5 @@
 import { hashText, normalizeCode, normalizeText } from "../shared/text";
-import type { ContainerKind, DiffOutcome, DiffSummary, DocDigest } from "../shared/types";
+import type { ContainerKind, DiffOutcome, DiffSummary, DocDigest, VolatileRef } from "../shared/types";
 
 export type BlockKind = "paragraph" | "heading" | "code";
 
@@ -64,15 +64,31 @@ export function extractBlocks(root: Element, max = MAX_BLOCKS): { blocks: Block[
   return loose.blocks.length > strict.blocks.length ? loose : strict;
 }
 
+/** Paragraphs longer than this are prose, not a stamp or a counter. */
+export const MASK_MAX = 200;
+
+/** The text with its numbers, and the plural that follows a number, taken out: "3 hours ago" and "1 hour ago" read the same. */
+export function maskNumbers(text: string): string {
+  return text.replace(/\d+(?:[.,:/-]\d+)*/g, "#").replace(/(# ?[a-z]+?)s\b/gi, "$1");
+}
+
+/** Hash of the number-masked text, for short paragraphs that contain a number. */
+export function maskedHash(text: string): string | undefined {
+  return text.length <= MASK_MAX && /\d/.test(text) ? hashText(maskNumbers(text)) : undefined;
+}
+
 export function buildDigest(
-  blocks: ReadonlyArray<Pick<Block, "kind" | "hash">>,
+  blocks: ReadonlyArray<Pick<Block, "kind" | "hash"> & { text?: string }>,
   container: { kind: ContainerKind; sig: string },
   flags: { truncated?: boolean; dynamic?: boolean } = {},
 ): DocDigest {
   const digest: DocDigest = { v: 1, paragraphs: [], headings: [], code: [], container };
   for (const b of blocks) {
-    if (b.kind === "paragraph") digest.paragraphs.push(b.hash);
-    else if (b.kind === "heading") digest.headings.push(b.hash);
+    if (b.kind === "paragraph") {
+      const masked = b.text === undefined ? undefined : maskedHash(b.text);
+      if (masked) (digest.masked ??= {})[digest.paragraphs.length] = masked;
+      digest.paragraphs.push(b.hash);
+    } else if (b.kind === "heading") digest.headings.push(b.hash);
     else digest.code.push(b.hash);
   }
   if (flags.truncated) digest.truncated = true;
@@ -141,41 +157,108 @@ function loadedDiff(base: string[], current: string[]): ReturnType<typeof multis
   };
 }
 
-/** How far to look for a surviving neighbour when locating a rewritten paragraph's slot. */
+/** How far to look for a surviving neighbour when locating a changed paragraph's slot. */
 const SLOT_REACH = 3;
+/** A volatile paragraph that has not changed on this many visits in a row is ordinary text again. */
+const VOLATILE_IDLE_MAX = 3;
+/** How much the length may differ for a successor found at the stored element path, and for one found only by its neighbours. */
+const PATH_TOLERANCE = 1;
+const SLOT_TOLERANCE = 0.25;
+
+export interface Inherited {
+  /** Current paragraphs that are volatile, with the number of visits in a row they have gone unchanged. */
+  volatile: Map<string, number>;
+  /** Current paragraphs that changed in numbers only since the baseline, for the first time. */
+  suspects: string[];
+}
 
 /**
- * The paragraphs in `current` that stand where the baseline's `volatile`
- * paragraphs stood: the same hash if it has not changed, otherwise the new
- * paragraph found in the same slot, located by the nearest neighbours that
- * survived. This is how knowledge that a paragraph rewrites itself carries
- * over to a later visit, where its text is different again.
+ * What an earlier visit knew about paragraphs that change on their own, applied
+ * to the current text.
+ *
+ * A volatile paragraph of the baseline is found again as itself, or as the new
+ * paragraph in its place: at the stored element path, else between the nearest
+ * neighbours that survived. A candidate must look like what it replaces (same
+ * text apart from numbers, or a similar length), so that a new paragraph which
+ * happens to take the slot is still counted.
+ *
+ * Text that differs on every visit without ever changing while the page is
+ * open ("3 hours ago", a view count) is learned here instead: a paragraph
+ * replaced in place with only its numbers changed becomes a suspect, and one
+ * that does so again on the next visit becomes volatile.
  */
-export function volatileSuccessors(baseline: DocDigest, current: readonly string[]): string[] {
-  if (!baseline.volatile?.length) return [];
+export function inheritVolatile(
+  baseline: DocDigest,
+  current: ReadonlyArray<{ hash: string; text: string }>,
+  byPath: (path: string) => number = () => -1,
+): Inherited {
+  const out: Inherited = { volatile: new Map(), suspects: [] };
+  const refs: VolatileRef[] = (baseline.volatile ?? []).map((v) => (typeof v === "string" ? { hash: v } : v));
+  const masked = baseline.masked ?? {};
+  let numeric = false;
+  for (const _ in masked) {
+    numeric = true;
+    break;
+  }
+  if (!refs.length && !numeric) return out;
+
   const base = baseline.paragraphs;
   const inBase = new Set(base);
-  const at = new Map<string, number>();
-  current.forEach((h, j) => {
-    if (!at.has(h)) at.set(h, j);
+  const baseAt = new Map<string, number>();
+  base.forEach((h, i) => {
+    if (!baseAt.has(h)) baseAt.set(h, i);
   });
-  const volatile = new Set(baseline.volatile);
-  const out: string[] = [];
-  for (let i = 0; i < base.length && volatile.size; i++) {
-    const hash = base[i]!;
-    if (!volatile.delete(hash)) continue;
-    if (at.has(hash)) {
-      out.push(hash);
-      continue;
-    }
+  const at = new Map<string, number>();
+  current.forEach((p, j) => {
+    if (!at.has(p.hash)) at.set(p.hash, j);
+  });
+
+  /** Index of the new paragraph standing where base[i] stood, or -1. */
+  const slot = (i: number): number => {
     for (let d = 1; d <= SLOT_REACH; d++) {
       const before = i - d >= 0 ? at.get(base[i - d]!) : undefined;
       const after = i + d < base.length ? at.get(base[i + d]!) : undefined;
       const j = before !== undefined ? before + d : after !== undefined ? after - d : -1;
       if (j < 0) continue;
       const candidate = current[j];
-      if (candidate !== undefined && !inBase.has(candidate)) out.push(candidate);
-      break;
+      return candidate && !inBase.has(candidate.hash) ? j : -1;
+    }
+    return -1;
+  };
+  const fits = (ref: VolatileRef, text: string, tolerance: number): boolean => {
+    if (ref.len === undefined) return true; // hash-only entry: nothing to compare with
+    if (ref.masked && ref.masked === maskedHash(text)) return true;
+    return Math.abs(text.length - ref.len) <= Math.max(4, ref.len * tolerance);
+  };
+
+  for (const ref of refs) {
+    if (at.has(ref.hash)) {
+      const idle = (ref.idle ?? 0) + 1;
+      if (idle < VOLATILE_IDLE_MAX) out.volatile.set(ref.hash, idle);
+      continue;
+    }
+    let j = ref.path ? byPath(ref.path) : -1;
+    const found = j >= 0 ? current[j] : undefined;
+    if (!found || inBase.has(found.hash) || !fits(ref, found.text, PATH_TOLERANCE)) {
+      const i = baseAt.get(ref.hash);
+      j = i === undefined ? -1 : slot(i);
+      if (j >= 0 && !fits(ref, current[j]!.text, SLOT_TOLERANCE)) j = -1;
+    }
+    if (j >= 0) out.volatile.set(current[j]!.hash, 0);
+  }
+
+  if (numeric) {
+    const known = new Set(refs.map((r) => r.hash));
+    const suspects = new Set(baseline.suspects);
+    for (const key in masked) {
+      const i = Number(key);
+      const hash = base[i];
+      if (hash === undefined || at.has(hash) || known.has(hash)) continue;
+      const j = slot(i);
+      if (j < 0 || maskedHash(current[j]!.text) !== masked[i]) continue;
+      const successor = current[j]!.hash;
+      if (suspects.has(hash)) out.volatile.set(successor, 0);
+      else out.suspects.push(successor);
     }
   }
   return out;

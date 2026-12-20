@@ -356,9 +356,10 @@ async function startSession(cause: SessionCause): Promise<void> {
   const waited = performance.now() - decidedAt;
   if (previous && cause === "load" && waited < DIFF_SETTLE.minMs) {
     s.settling = true;
-    surface.diff(s.baseline, previous); // first reading: text the page rewrites on its own differs in the next one
+    surface.diff(s.baseline, previous); // first reading: text the page rewrites on its own differs in the next ones
     pushState();
     await waitForContentSettle(document, {
+      version: surface.contentVersion ? () => surface.contentVersion!() : undefined,
       minMs: DIFF_SETTLE.minMs - waited,
       quietMs: DIFF_SETTLE.quietMs,
       maxMs: DIFF_SETTLE.maxMs - waited,

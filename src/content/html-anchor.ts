@@ -1,19 +1,21 @@
 import { clamp, clamp01, normalizeText } from "../shared/text";
-import type { DiffOutcome, DocDigest, QuoteAnchor, ReadingAnchor, RestoreResult } from "../shared/types";
+import type { DiffOutcome, DocDigest, QuoteAnchor, ReadingAnchor, RestoreResult, VolatileRef } from "../shared/types";
 import {
   type Block,
   buildDigest,
   classifyChange,
   diffDigests,
   extractBlocks,
+  inheritVolatile,
+  maskedHash,
   summarizeDigest,
-  volatileSuccessors,
 } from "./diff-engine";
 import { type Attempt, restoreWithGrace } from "./grace";
 import { type ArticleContainer, findArticleContainer } from "./reader-detect";
 import { type Scroller, type UserScrollWatcher, findScroller, scrollTopFor, topInset } from "./scroller";
 import { type CaptureResult, type Surface, SURFACE_LABEL } from "./surface";
 import { flashRange } from "./toast";
+import { ChangeTracker } from "./tracker";
 
 /* ====================================================================== *
  * Pure text matching. No DOM, no layout: unit-tested directly.
@@ -304,6 +306,24 @@ function cssHint(el: Element, stop: Element): string {
   return parts.join(" > ");
 }
 
+/** Longest element path stored for a volatile paragraph. */
+const MAX_PATH_DEPTH = 8;
+
+/** Selector that finds `el` again inside `root` on a later visit: from the nearest id, else from the root. */
+function blockPath(el: Element, root: Element): string | undefined {
+  const parts: string[] = [];
+  for (let cur: Element | null = el; cur !== root; cur = cur.parentElement) {
+    if (!cur || parts.length >= MAX_PATH_DEPTH) return undefined;
+    if (cur.id) return [`#${CSS.escape(cur.id)}`, ...parts].join(" > ");
+    let nth = 1;
+    for (let sib = cur.previousElementSibling; sib; sib = sib.previousElementSibling) {
+      if (sib.localName === cur.localName) nth++;
+    }
+    parts.unshift(`${cur.localName}:nth-of-type(${nth})`);
+  }
+  return parts.length ? `:scope > ${parts.join(" > ")}` : undefined;
+}
+
 function caretAt(doc: Document, x: number, y: number): { node: Node; offset: number } | null {
   if (typeof doc.caretPositionFromPoint === "function") {
     const p = doc.caretPositionFromPoint(x, y);
@@ -317,6 +337,7 @@ export class HtmlSurface implements Surface {
   private model: Model | null = null;
   private dirty = true;
   private readonly observer: MutationObserver;
+  private readonly tracker = new ChangeTracker();
   /** Block hashes at the latest model build, and at the latest capture. */
   private lastHashes: string[] | undefined;
   private capturedHashes: string[] | undefined;
@@ -325,8 +346,12 @@ export class HtmlSurface implements Surface {
   private grew = false;
   /** Hashes of blocks this page has been seen replacing on its own (a clock, a live counter). */
   private readonly volatile = new Set<string>();
+  /** For volatile paragraphs carried over from the last visit: visits in a row without a change. */
+  private readonly idle = new Map<string, number>();
+  /** Paragraphs that changed in numbers only since the last visit; volatile if they do it again. */
+  private readonly suspects = new Set<string>();
   /** Bumped when text arrives, goes away or is re-rendered; self-rewriting blocks do not count. */
-  private contentVersion = 0;
+  private version = 0;
   /** Scroll range when a restore started scrolling to the end to make the page load more. */
   private loadFrom: number | undefined;
   private authGated = false;
@@ -355,6 +380,12 @@ export class HtmlSurface implements Surface {
       off();
       this.aborts.delete(fn);
     };
+  }
+
+  /** Reads the page and returns a number that changes when its text has arrived, gone or been re-rendered. */
+  contentVersion(): number {
+    this.getModel();
+    return this.version;
   }
 
   ownsScroll(target: EventTarget | null): boolean {
@@ -386,18 +417,16 @@ export class HtmlSurface implements Surface {
     };
     this.dirty = false;
 
-    const hashes = blocks.map((b) => b.hash);
-    if (this.lastHashes) {
-      const change = classifyChange(this.lastHashes, hashes);
-      if (change.kind === "growth" || change.kind === "other") this.contentVersion++;
-      if (change.kind === "growth") this.grew = true;
-      else if (change.kind === "rewrite") {
-        if (this.volatile.size > MAX_VOLATILE) this.volatile.clear();
-        for (const h of change.appeared) this.volatile.add(h);
-        for (const h of change.vanished) this.volatile.add(h);
-      }
+    const change = this.tracker.read(blocks);
+    if (change.kind === "growth" || change.kind === "other") this.version++;
+    if (change.kind === "growth") this.grew = true;
+    const rewritten = change.kind === "rewrite" ? [...change.appeared, ...change.vanished] : [];
+    if (rewritten.length || change.tickerHashes.length) {
+      if (this.volatile.size > MAX_VOLATILE) this.volatile.clear();
+      for (const h of rewritten) this.volatile.add(h);
+      for (const h of change.tickerHashes) this.volatile.add(h);
     }
-    this.lastHashes = hashes;
+    this.lastHashes = blocks.map((b) => b.hash);
     return this.model;
   }
 
@@ -406,21 +435,37 @@ export class HtmlSurface implements Surface {
     return this.volatile.size ? hashes.filter((h) => !this.volatile.has(h)) : (hashes as string[]);
   }
 
+  /** The page-level flags a digest carries when it is stored or compared. */
+  private flags(m: Model): Pick<DocDigest, "dynamic" | "grows"> {
+    return { ...(this.isDynamic(m) && { dynamic: true }), ...(this.grew && { grows: true }) };
+  }
+
   /**
-   * The digest as stored and compared: flagged when the page is dynamic or loads more as you
-   * scroll, and naming the paragraphs it rewrites on its own so a later visit knows them too.
+   * The digest as stored: flagged, and recording the paragraphs that change on their own (with
+   * enough to recognise them next time) and the ones suspected of it.
    */
-  private flagged(m: Model, digest: DocDigest = m.digest): DocDigest {
-    const dynamic = this.isDynamic(m);
-    const volatile = this.volatile.size
-      ? digest.paragraphs.filter((h) => this.volatile.has(h)).slice(0, MAX_STORED_VOLATILE)
-      : [];
-    if (!dynamic && !this.grew && !volatile.length) return digest;
+  private stored(m: Model): DocDigest {
+    const volatile: VolatileRef[] = [];
+    const suspects: string[] = [];
+    if (this.volatile.size || this.suspects.size) {
+      for (const b of m.blocks) {
+        if (b.kind !== "paragraph") continue;
+        if (this.volatile.has(b.hash)) {
+          if (volatile.length >= MAX_STORED_VOLATILE) continue;
+          const masked = maskedHash(b.text);
+          const path = blockPath(b.el, m.container.el);
+          const idle = this.idle.get(b.hash);
+          volatile.push({ hash: b.hash, len: b.text.length, ...(masked && { masked }), ...(path && { path }), ...(idle && { idle }) });
+        } else if (this.suspects.has(b.hash) && suspects.length < MAX_STORED_VOLATILE) {
+          suspects.push(b.hash);
+        }
+      }
+    }
     return {
-      ...digest,
-      ...(dynamic && { dynamic }),
-      ...(this.grew && { grows: true }),
+      ...m.digest,
+      ...this.flags(m),
       ...(volatile.length && { volatile }),
+      ...(suspects.length && { suspects }),
     };
   }
 
@@ -456,7 +501,7 @@ export class HtmlSurface implements Surface {
     const dynamic = this.isDynamic(m);
     return {
       location: keep ?? this.captureLocation(m),
-      digest: this.flagged(m),
+      digest: this.stored(m),
       contentHash: sums.textDigest,
       diffMeta: dynamic ? { supported: false, reason: "dynamic_spa", ...sums } : { supported: true, reason: "ok", ...sums },
     };
@@ -703,7 +748,7 @@ export class HtmlSurface implements Surface {
       attempt: () => this.attempt(anchor, opts.grace),
       observeRoot: this.doc.body ?? this.doc.documentElement,
       onUserScroll: (fn) => this.onCancel(fn),
-      contentVersion: () => this.contentVersion,
+      contentVersion: () => this.version,
       grace: opts.grace,
     });
     const cancelled = result.cancelled;
@@ -762,12 +807,29 @@ export class HtmlSurface implements Surface {
         detail: "This looks like a sign-in page, not the document you saved.",
       };
     }
-    // Blocks the page rewrites on its own would show up as changes on every visit; compare without them.
-    // Ones learned on an earlier visit are recognised by where they stand, since their text has moved on.
-    for (const h of volatileSuccessors(baseline, m.digest.paragraphs)) this.volatile.add(h);
+    // Paragraphs that change on their own would show up as changes on every visit; compare without
+    // them. Ones known from an earlier visit are recognised by where they stand, since their text
+    // has moved on, and ones that only ever differ between visits are learned from the baseline.
+    const current = m.blocks.filter((b) => b.kind === "paragraph");
+    const inherited = inheritVolatile(baseline, current, (path) => {
+      let el: Element | null = null;
+      try {
+        el = m.container.el.querySelector(path);
+      } catch {
+        // a stored selector this browser does not accept
+      }
+      const bi = el ? m.index.get(el) : undefined;
+      return bi === undefined ? -1 : current.indexOf(m.blocks[bi]!);
+    });
+    for (const [hash, idle] of inherited.volatile) {
+      this.volatile.add(hash);
+      this.idle.set(hash, idle);
+    }
+    for (const hash of inherited.suspects) this.suspects.add(hash);
+
     const paragraphs = this.stable(m.digest.paragraphs);
     const selfRewritten = m.digest.paragraphs.length - paragraphs.length;
-    const current = this.flagged(m, selfRewritten ? { ...m.digest, paragraphs } : m.digest);
-    return diffDigests(baseline, current, { docKey: previous.docKey, anchorId: previous.anchorId }, { selfRewritten });
+    const compared: DocDigest = { ...m.digest, ...this.flags(m), ...(selfRewritten && { paragraphs }) };
+    return diffDigests(baseline, compared, { docKey: previous.docKey, anchorId: previous.anchorId }, { selfRewritten });
   }
 }

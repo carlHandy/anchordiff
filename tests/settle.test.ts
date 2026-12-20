@@ -43,6 +43,16 @@ describe("waitForContentSettle", () => {
     expect(ms).toBeLessThan(FAST.maxMs / 2);
   });
 
+  it("is not kept waiting by a ticker on a page with almost no text", async () => {
+    document.body.innerHTML = `<article><p>One real paragraph on a very small page.</p><p>Another real paragraph on it.</p><p id="t">tick</p></article>`;
+    const line = document.getElementById("t")!;
+    let n = 0;
+    const timer = setInterval(() => (line.textContent = `Ticker line number ${n++}`), 10);
+    const ms = await timed(() => waitForContentSettle(document, FAST));
+    clearInterval(timer);
+    expect(ms).toBeLessThan(FAST.maxMs / 2);
+  });
+
   it("waits while text is still arriving", async () => {
     const el = article(3);
     let n = 0;
@@ -64,6 +74,28 @@ describe("waitForContentSettle", () => {
     const ms = await timed(() => waitForContentSettle(document, { ...FAST, quietMs: 150 }));
     expect(ms).toBeGreaterThanOrEqual(120 + 150 - 15);
     expect(document.querySelectorAll("p")).toHaveLength(12);
+  });
+
+  it("lets a caller that tracks the text judge it, and reads through it", async () => {
+    article(10);
+    const noise = setInterval(() => document.body.append(document.createElement("span")), 10);
+    let version = 0;
+    let readings = 0;
+    setTimeout(() => version++, 30);
+    setTimeout(() => version++, 75);
+    const ms = await timed(() =>
+      waitForContentSettle(document, {
+        ...FAST,
+        version: () => {
+          readings++;
+          return version;
+        },
+      }),
+    );
+    clearInterval(noise);
+    expect(ms).toBeGreaterThanOrEqual(75 + FAST.quietMs - 15);
+    expect(ms).toBeLessThan(FAST.maxMs / 2);
+    expect(readings).toBeGreaterThan(5);
   });
 
   it("honours minMs and maxMs", async () => {

@@ -19,6 +19,11 @@ export interface Surface {
   capture(keep?: ReadingAnchor["location"]): CaptureResult | null;
   restore(anchor: ReadingAnchor, opts: { grace: boolean }): Promise<RestoreResult>;
   diff(baseline: DocDigest | undefined, previous: ReadingAnchor | undefined): DiffOutcome;
+  /**
+   * For surfaces that track their own text: reads it, and returns a number that changes when text
+   * has arrived, gone or been re-rendered (not when the page merely rewrote a clock).
+   */
+  contentVersion?(): number;
   /** Whether a scroll event target is this document's main scroller. */
   ownsScroll(target: EventTarget | null): boolean;
   dispose(): void;
