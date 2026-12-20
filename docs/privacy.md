@@ -1,3 +1,8 @@
+---
+title: Privacy Policy for AnchorDiff
+permalink: /privacy/
+---
+
 # Privacy Policy for AnchorDiff
 
 Last updated: 2026-12-19
@@ -53,4 +58,4 @@ If AnchorDiff's handling of data changes, this policy will be updated and the "L
 
 ## Contact
 
-Questions about this policy: [CONTACT EMAIL OR SUPPORT URL]
+Questions about this policy: open an issue at <https://github.com/carlHandy/anchordiff/issues>.

@@ -62,4 +62,4 @@ Anchors are stored in `chrome.storage.local`, block digests in IndexedDB. Defaul
 
 ## Publishing
 
-`PRIVACY.md` is the privacy policy; `store-assets/` has the icon, screenshots and promo tile.
+`docs/privacy.md` is the privacy policy, published at <https://carlhandy.github.io/anchordiff/privacy/>; `store-assets/` has the icon, screenshots and promo tile.
