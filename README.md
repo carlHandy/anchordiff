@@ -32,7 +32,7 @@ Clicking the toolbar icon opens the side panel and activates AnchorDiff on that 
 | Web page (`html`) | Quote, heading path, ratio | Tiered fallback with a 1.5–3 s grace window | Paragraph / heading / code-block counts |
 | In-page reader view (`reader`) | Same, once the container settles | Same; shares its anchor with the page it came from | When a baseline exists |
 | pdf.js viewer (`pdf_js`) | Page, text-layer quote, box on page | Page + quote, else box on page | None kept |
-| Chrome's built-in PDF viewer (`pdf_native`) | Page number from `#page=N` or typed into the panel | Jump to that page | Never: reported as "Diff unavailable (built-in PDF)" |
+| Chrome's built-in PDF viewer (`pdf_native`) | Page number from `#page=N` or typed into the panel | Reload at that page (the viewer only reads `#page=N` on load) | Never: reported as "Diff unavailable (built-in PDF)" |
 
 The side panel always shows which restore tier was used, and marks approximate ones.
 

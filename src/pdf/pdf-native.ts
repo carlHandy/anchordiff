@@ -6,7 +6,7 @@ import type { DiffOutcome, ReadingAnchor, RestoreResult } from "../shared/types"
  * plugin: a content script sees only a wrapper page, with no text, no scroll
  * position and no current page. All that can honestly be recorded is a page
  * hint taken from the URL (`#page=N`) or typed in by the reader, and
- * restoring means asking the viewer to jump to that page. Diffing is not
+ * restoring means reloading the PDF with that hint in its URL. Diffing is not
  * possible and is always reported as such.
  */
 export function isNativePdf(doc: Document = document): boolean {
@@ -41,18 +41,30 @@ export class NativePdfSurface implements Surface {
     return { location: loc, diffMeta: { supported: false, reason: "sandboxed_pdf" } };
   }
 
-  async restore(anchor: ReadingAnchor): Promise<RestoreResult> {
+  /** Records a page typed in by the reader and reflects it in the URL, so a reload opens there too. */
+  setPage(page: number): void {
+    this.manualPage = page;
+    const url = new URL(location.href);
+    url.hash = `page=${page}`;
+    history.replaceState(history.state, "", url);
+  }
+
+  async restore(anchor: ReadingAnchor, opts: { grace: boolean }): Promise<RestoreResult> {
     const page = anchor.location.pageNumber;
     if (!page) {
       return { restored: false, tier: "none", badgeText: "No page saved for this PDF (built-in viewer hides position)" };
     }
-    if (pageFromHash(location.hash) !== page) {
-      // The viewer follows open-parameter fragments; replace() keeps this out of history.
-      const url = new URL(location.href);
-      url.hash = `page=${page}`;
-      location.replace(url.toString());
+    // `grace: false` is an explicit "go to saved position": the reader may have moved since load, so reload anyway.
+    if (pageFromHash(location.hash) === page && opts.grace) {
+      return { restored: true, tier: "pdf_page_hint", badgeText: `Opened at saved page ${page} via page hint (built-in PDF)` };
     }
-    return { restored: true, tier: "pdf_page_hint", badgeText: `Jumped to page ${page} via page hint (built-in PDF)` };
+    // The viewer reads `#page=N` only while loading: changing the fragment afterwards does
+    // nothing. So put the fragment in place and reload. The next load takes the branch above.
+    const url = new URL(location.href);
+    url.hash = `page=${page}`;
+    location.replace(url.toString());
+    location.reload();
+    return { restored: false, tier: "none", badgeText: `Reloading at saved page ${page}…` };
   }
 
   diff(): DiffOutcome {

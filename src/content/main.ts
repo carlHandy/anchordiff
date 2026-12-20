@@ -181,10 +181,14 @@ function isTopOfDocument(a: ReadingAnchor): boolean {
 }
 
 /** The link the reader followed names its own target; do not override it. */
-function urlTargetsSection(surface: SurfaceKind): boolean {
+function urlTargetsSection(surface: SurfaceKind, saved: ReadingAnchor): boolean {
   const hash = location.hash;
   if (hash.length <= 1 || hash.startsWith("#/") || hash.startsWith("#!")) return false;
-  if (surface === "pdf_native" || surface === "pdf_js") return pageFromHash(hash) !== undefined;
+  if (surface === "pdf_native" || surface === "pdf_js") {
+    // A page fragment equal to the saved page is the saved position (often our own reload), not a rival target.
+    const page = pageFromHash(hash);
+    return page !== undefined && page !== saved.location.pageNumber;
+  }
   return hash.startsWith("#:~:") || !!document.getElementById(decodeURIComponent(hash.slice(1)));
 }
 
@@ -320,7 +324,7 @@ async function startSession(cause: SessionCause): Promise<void> {
     s.userMoved = true;
   } else if (isTopOfDocument(previous)) {
     s.restore = { restored: false, tier: "none", badgeText: "Saved position is the top of the page" };
-  } else if (urlTargetsSection(surface.surface)) {
+  } else if (urlTargetsSection(surface.surface, previous)) {
     s.restore = { restored: false, tier: "none", badgeText: "Not restored: this link points at a specific section" };
   } else if (!auto) {
     s.restore = { restored: false, tier: "none", badgeText: "Saved position available" };
@@ -442,7 +446,7 @@ function wire(): void {
         return false;
       case "setPdfPage":
         if (session?.surface instanceof NativePdfSurface && Number.isInteger(message.page) && message.page >= 1) {
-          session.surface.manualPage = message.page;
+          session.surface.setPage(message.page);
           session.userMoved = true;
           capture();
         }
