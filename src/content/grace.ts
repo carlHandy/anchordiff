@@ -10,6 +10,11 @@ export interface Attempt {
   scroller: { top(): number; scrollTo(top: number): void };
   /** The match is approximate (e.g. fuzzy quote match). */
   approx?: boolean;
+  /**
+   * Not the target yet: the scroll is there to make the page load more
+   * (load-on-scroll), and a better attempt is expected once it has.
+   */
+  loading?: boolean;
   highlight?: () => void;
 }
 
@@ -27,6 +32,10 @@ export interface GraceOptions {
   quietMs?: number;
   /** ...and never runs longer than this. */
   maxMs?: number;
+  /** While the best attempt is `loading`, the window instead ends after this long without DOM changes... */
+  loadQuietMs?: number;
+  /** ...or at this hard limit. */
+  loadMaxMs?: number;
   pollMs?: number;
 }
 
@@ -41,13 +50,16 @@ const TOLERANCE_PX = 2;
  * Applies the best restore attempt, then keeps it honest while the page
  * settles: if late content makes a better tier possible, or shifts the target,
  * it re-scrolls. It never downgrades to a worse tier, and any manual scroll
- * cancels immediately and for good.
+ * cancels immediately and for good. A `loading` attempt keeps the window open
+ * for as long as the page keeps delivering content, within `loadMaxMs`.
  */
 export function restoreWithGrace(o: GraceOptions): Promise<GraceResult> {
   const grace = o.grace ?? true;
   const minMs = o.minMs ?? 1500;
   const maxMs = o.maxMs ?? 3000;
   const quietMs = o.quietMs ?? 500;
+  const loadQuietMs = o.loadQuietMs ?? 1500;
+  const loadMaxMs = o.loadMaxMs ?? 8000;
   const pollMs = o.pollMs ?? 250;
 
   return new Promise((resolve) => {
@@ -87,7 +99,10 @@ export function restoreWithGrace(o: GraceOptions): Promise<GraceResult> {
       }
       const now = performance.now();
       const elapsed = now - start;
-      if (!grace || elapsed >= maxMs || (elapsed >= minMs && now - lastMutation >= quietMs)) {
+      const done = best?.loading
+        ? elapsed >= loadMaxMs || now - lastMutation >= loadQuietMs
+        : elapsed >= maxMs || (elapsed >= minMs && now - lastMutation >= quietMs);
+      if (!grace || done) {
         finish(false);
         return;
       }

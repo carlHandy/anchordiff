@@ -107,6 +107,8 @@ export interface DocDigest {
   truncated?: boolean;
   /** Feed-like or repeatedly mutating page; counts would be noise. */
   dynamic?: boolean;
+  /** Text was appended while the page was open (load-on-scroll), so the digest covers only what had loaded. */
+  grows?: boolean;
 }
 
 /** A diff is either a real summary or an explicit reason there is none. */

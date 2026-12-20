@@ -41,6 +41,8 @@ interface Session {
   /** The reader has scrolled since the position was restored (or there was nothing to restore). */
   userMoved: boolean;
   restoring: boolean;
+  /** Late content is still expected, so no diff is reported yet. */
+  settling: boolean;
   restore?: RestoreResult;
   diff?: DiffOutcome;
   lastCapturedAt?: number;
@@ -48,6 +50,11 @@ interface Session {
 
 const SCROLLEND_DEBOUNCE_MS = 250;
 const SCROLL_FALLBACK_MS = 400;
+/**
+ * A diff is announced only after the page has had this long to finish rendering, and has gone
+ * quiet (the same window a restore gets). Before that, text still on its way reads as removed.
+ */
+const DIFF_SETTLE = { minMs: 1500, quietMs: 500, maxMs: 3000 } as const;
 /** Positions this close to the top are not worth a scroll jump. */
 const TOP_THRESHOLD_PX = 48;
 
@@ -91,7 +98,7 @@ async function send<T>(message: ContentRequest): Promise<T | undefined> {
 function currentState(): PageState {
   const s = session;
   // Late content can change the picture, so the diff is recomputed on demand (cheap unless the DOM changed).
-  if (s?.ready && !s.restoring && s.previous) s.diff = s.surface.diff(s.baseline, s.previous);
+  if (s?.ready && !s.restoring && !s.settling && s.previous) s.diff = s.surface.diff(s.baseline, s.previous);
   const state: PageState = {
     status,
     url: location.href,
@@ -235,6 +242,8 @@ async function startSession(cause: SessionCause): Promise<void> {
   const stale = () => gen !== generation || !alive;
   const isFirst = firstSession;
   firstSession = false;
+  // Scrolling since the page loaded, or since this route or view replaced the last one, means the reader has started here.
+  const inputFloor = isFirst ? 0 : performance.now();
 
   session?.surface.dispose();
   session = null;
@@ -312,6 +321,7 @@ async function startSession(cause: SessionCause): Promise<void> {
     readyAt: 0,
     userMoved: false,
     restoring: false,
+    settling: false,
   };
   session = s;
   status = "active";
@@ -319,6 +329,7 @@ async function startSession(cause: SessionCause): Promise<void> {
   const previous = s.previous;
   // Injected on request into a page the reader is already using: offer the position, do not jump.
   const auto = check.autoRestore && !(manual && isFirst);
+  const decidedAt = performance.now();
   if (!previous) {
     s.restore = { restored: false, tier: "none", badgeText: "No saved position for this page yet" };
     s.userMoved = true;
@@ -328,7 +339,7 @@ async function startSession(cause: SessionCause): Promise<void> {
     s.restore = { restored: false, tier: "none", badgeText: "Not restored: this link points at a specific section" };
   } else if (!auto) {
     s.restore = { restored: false, tier: "none", badgeText: "Saved position available" };
-  } else if (watcher.lastInputAt > 0 && isFirst) {
+  } else if (watcher.lastInputAt > inputFloor) {
     s.restore = { restored: false, tier: "none", badgeText: "Not restored: you had already started scrolling" };
     s.userMoved = true;
   } else {
@@ -336,9 +347,25 @@ async function startSession(cause: SessionCause): Promise<void> {
     if (stale()) return;
   }
 
-  s.diff = surface.diff(s.baseline, previous);
   s.ready = true;
   s.readyAt = performance.now();
+
+  // A restore that ran its grace window has already waited for late content. Otherwise a fresh
+  // page load may still be rendering, and its diff would count the missing text as removed.
+  const waited = performance.now() - decidedAt;
+  if (previous && cause === "load" && waited < DIFF_SETTLE.minMs) {
+    s.settling = true;
+    surface.diff(s.baseline, previous); // first reading: text the page rewrites on its own differs in the next one
+    pushState();
+    await waitForSettle(document.body, {
+      minMs: DIFF_SETTLE.minMs - waited,
+      quietMs: DIFF_SETTLE.quietMs,
+      maxMs: DIFF_SETTLE.maxMs - waited,
+    });
+    if (stale()) return;
+    s.settling = false;
+  }
+  s.diff = surface.diff(s.baseline, previous);
 
   if (previous && (s.restore?.restored || diffLine(s.diff))) {
     showToast(s.restore?.restored ? s.restore.badgeText : "AnchorDiff", diffLine(s.diff));
@@ -422,11 +449,11 @@ function wire(): void {
 
   let surfaceTimer: ReturnType<typeof setTimeout> | undefined;
   const surfaceObserver = new MutationObserver(() => {
+    // A route change without the Navigation API shows up as the page re-rendering. The URL check is
+    // a string compare, so it runs on every batch: a page that never goes quiet must not hide it.
+    onMaybeNavigated();
     clearTimeout(surfaceTimer);
-    surfaceTimer = setTimeout(() => {
-      onMaybeNavigated();
-      checkSurfaceChange();
-    }, 600);
+    surfaceTimer = setTimeout(checkSurfaceChange, 600);
   });
   if (document.body) surfaceObserver.observe(document.body, { childList: true, subtree: true });
   signal.addEventListener("abort", () => {

@@ -102,7 +102,81 @@ function multisetDiff(base: string[], current: string[]) {
       added++;
     }
   }
-  return { added, removed: base.length - shared, shared };
+  return { added, removed: base.length - shared, shared, skipped: 0, baseLen: base.length, curLen: current.length };
+}
+
+/**
+ * multisetDiff for pages that load more text as you scroll. Whatever lies
+ * beyond the last block both sides share had not loaded on one of the visits,
+ * so it is left out (`skipped`) instead of being counted as added or removed.
+ */
+function loadedDiff(base: string[], current: string[]): ReturnType<typeof multisetDiff> {
+  // Base positions of each hash, last first, so pop() hands them out in document order.
+  const slots = new Map<string, number[]>();
+  for (let i = base.length - 1; i >= 0; i--) {
+    const list = slots.get(base[i]!);
+    if (list) list.push(i);
+    else slots.set(base[i]!, [i]);
+  }
+  let shared = 0;
+  let lastBase = -1;
+  let lastCur = -1;
+  for (let j = 0; j < current.length; j++) {
+    const i = slots.get(current[j]!)?.pop();
+    if (i === undefined) continue;
+    shared++;
+    if (i > lastBase) lastBase = i;
+    lastCur = j;
+  }
+  if (!shared) return multisetDiff(base, current); // nothing in common: not a partial load of the same text
+  const baseLen = lastBase + 1;
+  const curLen = lastCur + 1;
+  return {
+    added: curLen - shared,
+    removed: baseLen - shared,
+    shared,
+    skipped: base.length - baseLen + (current.length - curLen),
+    baseLen,
+    curLen,
+  };
+}
+
+export type BlockChangeKind = "none" | "growth" | "rewrite" | "other";
+
+export interface BlockChange {
+  kind: BlockChangeKind;
+  appeared: string[];
+  vanished: string[];
+}
+
+/** A page counts as "already rendered" when this share of its blocks survives a change. */
+const RENDERED_SHARE = 0.8;
+
+/**
+ * What happened between two readings of the same open page:
+ *  - growth: text was added and (almost) nothing went away (load-on-scroll, a spinner giving way to content);
+ *  - rewrite: a rendered page replaced a few of its own blocks (a clock, a live counter);
+ *  - other: anything bigger, such as a re-render or content being removed.
+ */
+export function classifyChange(prev: readonly string[], next: readonly string[]): BlockChange {
+  const counts = new Map<string, number>();
+  for (const h of prev) counts.set(h, (counts.get(h) ?? 0) + 1);
+  const appeared: string[] = [];
+  for (const h of next) {
+    const c = counts.get(h);
+    if (c) counts.set(h, c - 1);
+    else appeared.push(h);
+  }
+  const vanished: string[] = [];
+  for (const [h, c] of counts) for (let n = 0; n < c; n++) vanished.push(h);
+
+  let kind: BlockChangeKind;
+  if (!appeared.length && !vanished.length) kind = "none";
+  else if (!vanished.length) kind = "growth";
+  else if (prev.length - vanished.length < prev.length * RENDERED_SHARE) kind = "other";
+  else if (appeared.length >= vanished.length * 4) kind = "growth";
+  else kind = appeared.length ? "rewrite" : "other";
+  return { kind, appeared, vanished };
 }
 
 /**
@@ -117,6 +191,8 @@ export function diffDigests(
   baseline: DocDigest,
   current: DocDigest,
   ref: { docKey: string; anchorId: string },
+  /** `selfRewritten`: paragraphs the caller left out of `current` because the page rewrites them on its own. */
+  opts: { selfRewritten?: number } = {},
 ): DiffOutcome {
   if (baseline.dynamic || current.dynamic) {
     return {
@@ -126,13 +202,19 @@ export function diffDigests(
     };
   }
 
-  const p = multisetDiff(baseline.paragraphs, current.paragraphs);
-  const c = multisetDiff(baseline.code, current.code);
-  const h = multisetDiff(baseline.headings, current.headings);
+  const diff = baseline.grows || current.grows ? loadedDiff : multisetDiff;
+  const p = diff(baseline.paragraphs, current.paragraphs);
+  const c = diff(baseline.code, current.code);
+  const h = diff(baseline.headings, current.headings);
+  const skipped = p.skipped + c.skipped + h.skipped;
 
-  const maxHeadings = Math.max(baseline.headings.length, current.headings.length);
+  // Each self-rewritten paragraph left out of `current` has a stale counterpart in the baseline.
+  const selfRewritten = opts.selfRewritten ?? 0;
+  p.removed = Math.max(0, p.removed - selfRewritten);
+
+  const maxHeadings = Math.max(h.baseLen, h.curLen);
   const headingOverlap = maxHeadings === 0 ? 1 : h.shared / maxHeadings;
-  const totalParagraphs = baseline.paragraphs.length + current.paragraphs.length;
+  const totalParagraphs = p.baseLen + p.curLen;
   const churn = totalParagraphs === 0 ? 0 : (p.added + p.removed) / totalParagraphs;
 
   const sameContainer = baseline.container.sig === current.container.sig;
@@ -149,13 +231,15 @@ export function diffDigests(
   if ((totalParagraphs >= 10 && churn > 0.8) || (containerMatch === "none" && headingOverlap < 0.5)) {
     confidence = "low";
     notes.push("Most of the page differs from the saved baseline; it may be dynamic or rewritten.");
-  } else if (containerMatch === "full" && headingOverlap >= 0.6 && churn <= 0.5 && !truncated) {
+  } else if (containerMatch === "full" && headingOverlap >= 0.6 && churn <= 0.5 && !truncated && !skipped) {
     confidence = "high";
   } else {
     confidence = "medium";
     if (containerMatch === "partial") notes.push("The article container differs from last time.");
     else if (containerMatch === "none") notes.push("No article container found; the whole page was compared.");
   }
+  if (skipped) notes.push("This page loads more as you scroll; only the part loaded on both visits was compared.");
+  if (selfRewritten) notes.push("Text this page rewrites on its own was left out.");
   if (truncated) notes.push(`Only the first ${MAX_BLOCKS.toLocaleString("en")} blocks were compared.`);
 
   const summary: DiffSummary = {

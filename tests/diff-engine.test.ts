@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it } from "vitest";
-import { MAX_BLOCKS, buildDigest, diffDigests, extractBlocks, summarizeDigest } from "../src/content/diff-engine";
+import { MAX_BLOCKS, buildDigest, classifyChange, diffDigests, extractBlocks, summarizeDigest } from "../src/content/diff-engine";
 import { findArticleContainer } from "../src/content/reader-detect";
 import type { DiffSummary, DocDigest } from "../src/shared/types";
 
@@ -189,6 +189,111 @@ describe("confidence and honesty", () => {
     const empty = digest({ paragraphs: [], headings: [], code: [] });
     const s = summaryOf(empty, empty);
     expect(s.paragraphsAdded + s.paragraphsRemoved + s.codeBlocksChanged + s.headingsChanged).toBe(0);
+  });
+});
+
+describe("pages that load more as you scroll", () => {
+  const ps = (from: number, to: number) => Array.from({ length: to - from }, (_, i) => `p${from + i}`);
+  const digest = (paragraphs: string[], over: Partial<DocDigest> = {}): DocDigest => ({
+    v: 1,
+    paragraphs,
+    headings: [],
+    code: [],
+    container: { kind: "article", sig: "article:article" },
+    ...over,
+  });
+
+  it("does not count text that has not loaded yet as removed", () => {
+    const s = summaryOf(digest(ps(0, 60), { grows: true }), digest(ps(0, 12)));
+    expect([s.paragraphsAdded, s.paragraphsRemoved]).toEqual([0, 0]);
+    expect(s.confidence).toBe("medium");
+    expect(s.notes).toMatch(/loads more as you scroll/);
+  });
+
+  it("does not count text loaded further than last time as added", () => {
+    const s = summaryOf(digest(ps(0, 12)), digest(ps(0, 60), { grows: true }));
+    expect([s.paragraphsAdded, s.paragraphsRemoved]).toEqual([0, 0]);
+  });
+
+  it("still counts edits inside the part loaded on both visits", () => {
+    const current = ps(0, 24);
+    current[5] = "edited";
+    const s = summaryOf(digest(ps(0, 60), { grows: true }), digest(current));
+    expect([s.paragraphsAdded, s.paragraphsRemoved]).toEqual([1, 1]);
+  });
+
+  it("counts new items at the top of a list", () => {
+    const s = summaryOf(digest(ps(0, 90), { grows: true }), digest(["new1", "new2", ...ps(0, 25)]));
+    expect([s.paragraphsAdded, s.paragraphsRemoved]).toEqual([2, 0]);
+  });
+
+  it("is high confidence again when everything loaded both times", () => {
+    const s = summaryOf(digest(ps(0, 60), { grows: true }), digest(ps(0, 60), { grows: true }));
+    expect(s.confidence).toBe("high");
+    expect(s.notes).toBeUndefined();
+  });
+
+  it("falls back to a plain comparison when nothing is shared", () => {
+    const s = summaryOf(digest(ps(0, 12), { grows: true }), digest(ps(100, 112)));
+    expect([s.paragraphsAdded, s.paragraphsRemoved]).toEqual([12, 12]);
+    expect(s.confidence).toBe("low");
+  });
+
+  it("leaves a page without the flag alone", () => {
+    const s = summaryOf(digest(ps(0, 60)), digest(ps(0, 12)));
+    expect(s.paragraphsRemoved).toBe(48);
+  });
+});
+
+describe("text a page rewrites on its own", () => {
+  const base: DocDigest = {
+    v: 1,
+    paragraphs: ["a", "b", "c", "clock@10:00"],
+    headings: [],
+    code: [],
+    container: { kind: "article", sig: "article:article" },
+  };
+
+  it("forgives the stale counterpart of a paragraph the caller left out", () => {
+    const s = summaryOf(base, { ...base, paragraphs: ["a", "b", "c"] });
+    expect(s.paragraphsRemoved).toBe(1);
+    const forgiven = diffDigests(base, { ...base, paragraphs: ["a", "b", "c"] }, REF, { selfRewritten: 1 });
+    expect(forgiven).toMatchObject({ available: true, summary: { paragraphsAdded: 0, paragraphsRemoved: 0 } });
+    expect(forgiven.available && forgiven.summary.notes).toMatch(/rewrites on its own/);
+  });
+
+  it("still counts a real edit next to it", () => {
+    const outcome = diffDigests(base, { ...base, paragraphs: ["a", "b2", "c"] }, REF, { selfRewritten: 1 });
+    expect(outcome).toMatchObject({ available: true, summary: { paragraphsAdded: 1, paragraphsRemoved: 1 } });
+  });
+});
+
+describe("classifyChange", () => {
+  const page = Array.from({ length: 20 }, (_, i) => `p${i}`);
+
+  it("sees no change", () => {
+    expect(classifyChange(page, [...page]).kind).toBe("none");
+  });
+
+  it("calls appended text growth", () => {
+    expect(classifyChange(page, [...page, "p20", "p21"])).toMatchObject({ kind: "growth", appeared: ["p20", "p21"], vanished: [] });
+  });
+
+  it("calls a spinner giving way to a batch of text growth", () => {
+    const next = [...page.slice(0, 19), ...Array.from({ length: 12 }, (_, i) => `q${i}`)];
+    expect(classifyChange(page, next).kind).toBe("growth");
+  });
+
+  it("calls a few replaced blocks on a rendered page a rewrite", () => {
+    const next = [...page];
+    next[3] = "clock@10:01";
+    expect(classifyChange(page, next)).toMatchObject({ kind: "rewrite", appeared: ["clock@10:01"], vanished: ["p3"] });
+  });
+
+  it("does not mistake a re-render or a removal for either", () => {
+    expect(classifyChange(["loading", "skeleton"], page).kind).toBe("other");
+    expect(classifyChange(page, page.slice(0, 19)).kind).toBe("other");
+    expect(classifyChange(page, page.map((h) => `${h}'`)).kind).toBe("other");
   });
 });
 

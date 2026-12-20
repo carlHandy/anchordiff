@@ -1,6 +1,6 @@
 import { clamp, clamp01, normalizeText } from "../shared/text";
 import type { DiffOutcome, DocDigest, QuoteAnchor, ReadingAnchor, RestoreResult } from "../shared/types";
-import { type Block, buildDigest, diffDigests, extractBlocks, summarizeDigest } from "./diff-engine";
+import { type Block, buildDigest, classifyChange, diffDigests, extractBlocks, summarizeDigest } from "./diff-engine";
 import { type Attempt, restoreWithGrace } from "./grace";
 import { type ArticleContainer, findArticleContainer } from "./reader-detect";
 import { type Scroller, type UserScrollWatcher, findScroller, scrollTopFor, topInset } from "./scroller";
@@ -240,8 +240,10 @@ interface Model {
 const RESTORE_PAD_PX = 12;
 /** A block needs at least this much below the top edge to count as "being read". */
 const MIN_VISIBLE_PX = 12;
-/** A page whose content hash changed this many times while open is treated as dynamic. */
+/** A page whose content was replaced this many times while open (beyond a few self-rewriting blocks) is treated as dynamic. */
 const DYNAMIC_CHANGE_COUNT = 3;
+/** Bound on remembered self-rewriting block hashes; a page that exceeds it is forgotten and re-learned. */
+const MAX_VOLATILE = 2000;
 
 function rectOf(el: Element): DOMRect | null {
   const r = el.getBoundingClientRect();
@@ -305,8 +307,16 @@ export class HtmlSurface implements Surface {
   private model: Model | null = null;
   private dirty = true;
   private readonly observer: MutationObserver;
-  private lastTextDigest: string | undefined;
+  /** Block hashes at the latest model build, and at the latest capture. */
+  private lastHashes: string[] | undefined;
+  private capturedHashes: string[] | undefined;
   private digestChanges = 0;
+  /** Text was appended while the page was open: it loads more as you scroll. */
+  private grew = false;
+  /** Hashes of blocks this page has been seen replacing on its own (a clock, a live counter). */
+  private readonly volatile = new Set<string>();
+  /** Scroll range when a restore started scrolling to the end to make the page load more. */
+  private loadFrom: number | undefined;
   private authGated = false;
   private readonly aborts = new Set<() => void>();
 
@@ -363,7 +373,30 @@ export class HtmlSurface implements Surface {
       scroller: findScroller(container.el),
     };
     this.dirty = false;
+
+    const hashes = blocks.map((b) => b.hash);
+    if (this.lastHashes) {
+      const change = classifyChange(this.lastHashes, hashes);
+      if (change.kind === "growth") this.grew = true;
+      else if (change.kind === "rewrite") {
+        if (this.volatile.size > MAX_VOLATILE) this.volatile.clear();
+        for (const h of change.appeared) this.volatile.add(h);
+        for (const h of change.vanished) this.volatile.add(h);
+      }
+    }
+    this.lastHashes = hashes;
     return this.model;
+  }
+
+  /** Block hashes with the self-rewriting ones left out. */
+  private stable(hashes: readonly string[]): string[] {
+    return this.volatile.size ? hashes.filter((h) => !this.volatile.has(h)) : (hashes as string[]);
+  }
+
+  /** The digest as stored and compared: flagged when the page is dynamic or loads more as you scroll. */
+  private flagged(m: Model, digest: DocDigest = m.digest): DocDigest {
+    const dynamic = this.isDynamic(m);
+    return dynamic || this.grew ? { ...digest, ...(dynamic && { dynamic }), ...(this.grew && { grows: true }) } : digest;
   }
 
   private isDynamic(m: Model): boolean {
@@ -387,13 +420,18 @@ export class HtmlSurface implements Surface {
     }
 
     const sums = summarizeDigest(m.digest);
-    if (this.lastTextDigest !== undefined && this.lastTextDigest !== sums.textDigest) this.digestChanges++;
-    this.lastTextDigest = sums.textDigest;
+    // Text loading in as the reader scrolls is not churn, and neither is a block the page keeps rewriting.
+    const hashes = this.stable(this.lastHashes ?? []);
+    if (this.capturedHashes) {
+      const kind = classifyChange(this.stable(this.capturedHashes), hashes).kind;
+      if (kind === "rewrite" || kind === "other") this.digestChanges++;
+    }
+    this.capturedHashes = hashes;
 
     const dynamic = this.isDynamic(m);
     return {
       location: keep ?? this.captureLocation(m),
-      digest: dynamic ? { ...m.digest, dynamic: true } : m.digest,
+      digest: this.flagged(m),
       contentHash: sums.textDigest,
       diffMeta: dynamic ? { supported: false, reason: "dynamic_spa", ...sums } : { supported: true, reason: "ok", ...sums },
     };
@@ -532,7 +570,7 @@ export class HtmlSurface implements Surface {
   /* ------------------------------ restore ------------------------------ */
 
   /** Best restoration currently possible, following the fallback chain for HTML/reader. */
-  private attempt(anchor: ReadingAnchor): Attempt | null {
+  private attempt(anchor: ReadingAnchor, mayLoad: boolean): Attempt | null {
     const m = this.getModel();
     const s = m.scroller;
     const loc = anchor.location;
@@ -566,6 +604,21 @@ export class HtmlSurface implements Surface {
     // Tier: element id, or heading path + position within that section.
     const section = this.attemptSection(m, loc, inset);
     if (section) return section;
+
+    // The saved text is not here. On a page that loads more as you scroll, it may simply not have
+    // loaded yet: when the reader was further down than the page currently reaches, go to the end
+    // so the page fetches more, and try again as it arrives.
+    const savedTop = loc.scrollTopPx;
+    if (mayLoad && loc.quote?.exact && typeof savedTop === "number" && loc.zoom === window.devicePixelRatio) {
+      if (savedTop > s.max() + 1) {
+        this.loadFrom ??= s.max();
+        return { tier: "viewport_ratio", rank: 5, top: s.max(), scroller: s, approx: true, loading: true };
+      }
+      // It grew past the saved offset. What is above was loaded in the same order, so the offset is a better guess than a ratio.
+      if (this.loadFrom !== undefined && s.max() > this.loadFrom) {
+        return { tier: "scroll_top_px", rank: 5, top: savedTop, scroller: s, approx: true };
+      }
+    }
 
     // Tier: clamped viewport ratio.
     if (typeof loc.viewportRatio === "number" && s.max() > 0) {
@@ -620,12 +673,30 @@ export class HtmlSurface implements Surface {
 
   async restore(anchor: ReadingAnchor, opts: { grace: boolean }): Promise<RestoreResult> {
     const label = SURFACE_LABEL[this.surface];
-    const { attempt, cancelled } = await restoreWithGrace({
-      attempt: () => this.attempt(anchor),
+    this.loadFrom = undefined;
+    const result = await restoreWithGrace({
+      attempt: () => this.attempt(anchor, opts.grace),
       observeRoot: this.doc.body ?? this.doc.documentElement,
       onUserScroll: (fn) => this.onCancel(fn),
       grace: opts.grace,
     });
+    const cancelled = result.cancelled;
+    let attempt = result.attempt;
+
+    if (attempt?.loading) {
+      // Still waiting for the page to load the saved text when the window closed.
+      if (cancelled) return { restored: false, tier: "none", badgeText: "Not restored: you scrolled first" };
+      if (this.getModel().scroller.max() > (this.loadFrom ?? 0) + 1) {
+        return {
+          restored: false,
+          tier: "none",
+          badgeText: "Saved position not reached: this page loads as you scroll and stopped before it",
+        };
+      }
+      // Nothing more loaded, so the page is just shorter than it was: place the reader proportionally.
+      attempt = this.attempt(anchor, false);
+      attempt?.scroller.scrollTo(attempt.top);
+    }
 
     if (!attempt) {
       return {
@@ -665,7 +736,10 @@ export class HtmlSurface implements Surface {
         detail: "This looks like a sign-in page, not the document you saved.",
       };
     }
-    const current = this.isDynamic(m) ? { ...m.digest, dynamic: true } : m.digest;
-    return diffDigests(baseline, current, { docKey: previous.docKey, anchorId: previous.anchorId });
+    // Blocks the page rewrites on its own would show up as changes on every visit; compare without them.
+    const paragraphs = this.stable(m.digest.paragraphs);
+    const selfRewritten = m.digest.paragraphs.length - paragraphs.length;
+    const current = this.flagged(m, selfRewritten ? { ...m.digest, paragraphs } : m.digest);
+    return diffDigests(baseline, current, { docKey: previous.docKey, anchorId: previous.anchorId }, { selfRewritten });
   }
 }

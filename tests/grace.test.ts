@@ -163,6 +163,51 @@ describe("restoreWithGrace", () => {
     expect(performance.now() - started).toBeLessThan(FAST.maxMs - 50);
   });
 
+  it("keeps the window open past maxMs while a loading attempt is still getting content", async () => {
+    const s = fakeScroller();
+    const input = userInput();
+    let max = 1000;
+    const target = 3500;
+    // A page that loads another 1000px shortly after each scroll to its end.
+    const feed = setInterval(() => {
+      if (s.top() >= max) {
+        max += 1000;
+        document.body.append(document.createElement("p"));
+      }
+    }, 60);
+    const result = await restoreWithGrace({
+      attempt: (): Attempt =>
+        max < target
+          ? { tier: "viewport_ratio", rank: 5, top: max, scroller: s, loading: true }
+          : { tier: "html_quote_match", rank: 2, top: target, scroller: s },
+      observeRoot: document.body,
+      onUserScroll: input.subscribe,
+      ...FAST,
+      loadQuietMs: 200,
+      loadMaxMs: 2000,
+    });
+    clearInterval(feed);
+    expect(result.attempt).toMatchObject({ tier: "html_quote_match", top: target });
+    expect(s.top()).toBe(target);
+    expect(s.calls).toEqual([1000, 2000, 3000, target]);
+  });
+
+  it("gives up on a loading attempt when the page stops delivering", async () => {
+    const s = fakeScroller();
+    const input = userInput();
+    const started = performance.now();
+    const result = await restoreWithGrace({
+      attempt: () => ({ tier: "viewport_ratio", rank: 5, top: 1000, scroller: s, loading: true }),
+      observeRoot: document.body,
+      onUserScroll: input.subscribe,
+      ...FAST,
+      loadQuietMs: 120,
+      loadMaxMs: 2000,
+    });
+    expect(result).toMatchObject({ cancelled: false, attempt: { loading: true } });
+    expect(performance.now() - started).toBeLessThan(600);
+  });
+
   it("reports no attempt when nothing can be restored, and survives a throwing attempt", async () => {
     const input = userInput();
     const none = await restoreWithGrace({ attempt: () => null, observeRoot: document.body, onUserScroll: input.subscribe, grace: false });
