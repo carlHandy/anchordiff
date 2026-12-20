@@ -21,7 +21,7 @@ No clone or build needed.
 
 To update, download the newer zip, replace the folder's contents and press the reload button on the AnchorDiff card in `chrome://extensions`.
 
-### Firefox (140+, desktop)
+### Firefox (142+, desktop)
 
 Release builds of Firefox only install signed add-ons permanently, so the zip from a release is for trying it out:
 
@@ -40,7 +40,7 @@ npm run build        # bundles into dist/ (Chrome) and dist-firefox/ (Firefox)
 
 Then load `dist/` with **Load unpacked** in Chrome, or `dist-firefox/manifest.json` with **Load Temporary Add-on…** in Firefox, as above.
 
-Both builds come from the same source. `manifest.json` is written for Chrome; `scripts/build.mjs` derives the Firefox manifest from it (event page instead of service worker, `sidebar_action` instead of `side_panel`, add-on ID and data-collection declaration), and `src/shared/browser.ts` picks the panel API at run time.
+Both builds come from the same source. `manifest.json` is written for Chrome; `scripts/build.mjs` derives the Firefox manifest from it (event page instead of service worker, `sidebar_action` instead of `side_panel`, add-on ID and data-collection declaration), swaps `src/shared/panel.ts` for `panel.firefox.ts`, and drops Preact's unused `innerHTML` path so the bundle passes AMO validation cleanly. `src/shared/browser.ts` picks browser-specific wording at run time.
 
 | Command | What it does |
 | :-- | :-- |

@@ -1,4 +1,4 @@
-import { openPanel } from "../shared/browser";
+import { openPanel } from "../shared/panel";
 import type { CheckResponse, ContentRequest, LoadResponse } from "../shared/messages";
 import { isDenied, loadSettings } from "../shared/settings";
 import { createAnchorStore } from "../shared/storage";

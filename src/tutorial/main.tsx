@@ -4,7 +4,8 @@ import { HtmlSurface } from "../content/html-anchor";
 import { UserScrollWatcher } from "../content/scroller";
 import { uuidv4 } from "../shared/text";
 import type { DiffOutcome, DocDigest, ReadingAnchor, RestoreResult } from "../shared/types";
-import { BROWSER_NAME, IS_FIREFOX, openPanel } from "../shared/browser";
+import { BROWSER_NAME, IS_FIREFOX } from "../shared/browser";
+import { openPanel } from "../shared/panel";
 import { DiffCard } from "../sidepanel/components/DiffCard";
 import { RestoreBadge } from "../sidepanel/components/RestoreBadge";
 

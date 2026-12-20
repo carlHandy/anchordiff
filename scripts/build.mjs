@@ -3,16 +3,52 @@
 // esbuild target differ.
 import { build, context } from "esbuild";
 import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import path from "node:path";
 
 const watch = process.argv.includes("--watch");
 
-/** Oldest Firefox that understands `data_collection_permissions`, which AMO requires. */
-const FIREFOX_MIN = "140.0";
+/**
+ * Oldest Firefox that understands `data_collection_permissions`, which AMO requires: 140 on
+ * desktop, 142 on Android. The higher one is used because this minimum covers both.
+ */
+const FIREFOX_MIN = "142.0";
 
 const browsers = [
-  { dir: "dist", target: "chrome116", manifest: (m) => m },
-  { dir: "dist-firefox", target: "firefox140", manifest: firefoxManifest },
+  { dir: "dist", target: "chrome116", manifest: (m) => m, plugins: [] },
+  { dir: "dist-firefox", target: "firefox142", manifest: firefoxManifest, plugins: [firefoxPlugin()] },
 ];
+
+/**
+ * Keeps the Firefox bundles free of code addons.mozilla.org's validator objects to:
+ *  - src/shared/panel.ts (chrome.sidePanel, which Firefox lacks) is replaced by panel.firefox.ts;
+ *  - Preact's `dangerouslySetInnerHTML` support, its one innerHTML assignment, is turned off.
+ *    Nothing here uses that prop, and the build fails if that changes.
+ */
+function firefoxPlugin() {
+  const INNER_HTML = /\b\w+\.innerHTML=\w+\.__html/g;
+  return {
+    name: "firefox",
+    setup(b) {
+      b.onResolve({ filter: /\/shared\/panel$/ }, (args) => ({
+        path: path.resolve(args.resolveDir, `${args.path}.firefox.ts`),
+      }));
+      b.onLoad({ filter: /[\\/]preact[\\/]dist[\\/]preact\.mjs$/ }, async (args) => {
+        const source = await readFile(args.path, "utf8");
+        if (source.match(INNER_HTML)?.length !== 1) {
+          throw new Error("Preact's innerHTML assignment was not found where expected; update firefoxPlugin in scripts/build.mjs");
+        }
+        return { contents: source.replace(INNER_HTML, "void 0"), loader: "js" };
+      });
+      b.onLoad({ filter: /[\\/]src[\\/].*\.tsx$/ }, async (args) => {
+        const contents = await readFile(args.path, "utf8");
+        if (contents.includes("dangerouslySetInnerHTML")) {
+          throw new Error(`${args.path}: dangerouslySetInnerHTML does nothing in the Firefox build (see firefoxPlugin)`);
+        }
+        return { contents, loader: "tsx" };
+      });
+    },
+  };
+}
 
 /** manifest.json is written for Chrome; this is the same extension in Firefox's terms. */
 function firefoxManifest(chrome) {
@@ -39,8 +75,8 @@ function firefoxManifest(chrome) {
   };
 }
 
-function targets({ dir, target }) {
-  const common = { bundle: true, target, logLevel: "info", sourcemap: watch ? "inline" : false };
+function targets({ dir, target, plugins }) {
+  const common = { bundle: true, target, plugins, logLevel: "info", sourcemap: watch ? "inline" : false };
   const page = { ...common, format: "esm", jsx: "automatic", jsxImportSource: "preact" };
   return [
     // Content scripts are classic scripts: one self-contained IIFE.

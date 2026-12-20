@@ -136,7 +136,7 @@ function PageView({ page, origins }: { page: ReturnType<typeof useActivePage>; o
   if (state.status === "disabled") {
     const why =
       state.disabledReason === "incognito"
-        ? "Incognito windows are skipped. You can allow them in Settings."
+        ? `${IS_FIREFOX ? "Private" : "Incognito"} windows are skipped. You can allow them in Settings.`
         : state.disabledReason === "denylisted"
           ? "This site is on your “Never run on” list. Nothing is saved or restored here."
           : "AnchorDiff could not start on this page. Reloading the tab usually fixes it.";
@@ -157,8 +157,10 @@ function PageView({ page, origins }: { page: ReturnType<typeof useActivePage>; o
   }
   if (state.status === "starting") return <p class="muted">Reading the page…</p>;
 
-  const host = state.origin.startsWith("http") ? new URL(state.origin).host : "";
-  const sitePattern = host ? `${state.origin}/*` : "";
+  const site = state.origin.startsWith("http") ? new URL(state.origin) : null;
+  const host = site?.host ?? "";
+  // Firefox match patterns cannot carry a port: one with a port is accepted but never matches.
+  const sitePattern = site ? `${site.protocol}//${IS_FIREFOX ? site.hostname : site.host}/*` : "";
   const hasSiteAccess = allSites || (!!sitePattern && origins.includes(sitePattern));
 
   return (
