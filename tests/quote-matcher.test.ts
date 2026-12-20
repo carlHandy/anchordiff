@@ -57,9 +57,11 @@ describe("makeQuote", () => {
     expect(stream.text.slice(q.charOffset!, q.charOffset! + q.exact.length)).toBe(q.exact);
   });
 
-  it("snaps a mid-word position to the next word", () => {
+  it("snaps a mid-word position back to the start of that word", () => {
     const pos = stream.text.indexOf("resized") + 3;
-    expect(makeQuote(stream.text, pos)!.exact.startsWith("the same words")).toBe(true);
+    expect(makeQuote(stream.text, pos)!.exact.startsWith("resized the same words")).toBe(true);
+    // One character into a block must not drop the block's first word.
+    expect(makeQuote(stream.text, stream.starts[1]! + 1)!.exact.startsWith("When the window")).toBe(true);
   });
 
   it("still yields a distinctive quote at the very end of the text", () => {

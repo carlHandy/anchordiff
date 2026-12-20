@@ -44,7 +44,7 @@ export function blockIndexAt(stream: TextStream, offset: number): number {
 }
 
 /**
- * Cuts a quote of QUOTE_MIN..QUOTE_MAX chars starting at (or just after) `pos`,
+ * Cuts a quote of QUOTE_MIN..QUOTE_MAX chars starting at the word containing `pos`,
  * on word boundaries, with surrounding context. Near the end of the text the
  * start moves back so the quote is still long enough to be distinctive.
  */
@@ -52,10 +52,8 @@ export function makeQuote(text: string, pos: number): QuoteAnchor | null {
   if (!text) return null;
   let start = clamp(Math.floor(pos), 0, text.length);
 
-  if (start > 0 && start < text.length && text[start - 1] !== " ") {
-    const space = text.indexOf(" ", start);
-    if (space >= 0 && space - start < 40) start = space + 1;
-  }
+  // Mid-word: back up to the start of that word, so the word at the reader's position is kept.
+  if (start > 0 && start < text.length && text[start - 1] !== " ") start = text.lastIndexOf(" ", start - 1) + 1;
   if (text.length - start < QUOTE_MIN) {
     start = Math.max(0, text.length - QUOTE_MIN);
     if (start > 0 && text[start - 1] !== " ") start = text.lastIndexOf(" ", start - 1) + 1;
