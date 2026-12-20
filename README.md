@@ -2,6 +2,10 @@
 
 A Manifest V3 Chrome extension that remembers where you stopped reading — as a quoted passage, not a pixel offset — on web pages, in-page reader views and PDFs, and reports what changed since you left when it can honestly tell.
 
+[![Watch the 50-second AnchorDiff demo on YouTube](store-assets/video-thumbnail.jpg)](https://www.youtube.com/watch?v=8vHJu6MN-O0)
+
+**[▶ Watch the 50-second demo](https://www.youtube.com/watch?v=8vHJu6MN-O0)**
+
 Local only: no backend, no accounts, no telemetry, no network requests except re-reading a PDF you already have open to fingerprint it.
 
 ## Build and load
