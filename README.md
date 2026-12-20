@@ -8,14 +8,25 @@ A Manifest V3 Chrome extension that remembers where you stopped reading — as a
 
 Local only: no backend, no accounts, no telemetry, no network requests except re-reading a PDF you already have open to fingerprint it.
 
-## Build and load
+## Install
+
+No clone or build needed. Requires Chrome 116+.
+
+1. Download `anchordiff-<version>.zip` from the [latest release](https://github.com/carlHandy/anchordiff/releases/latest).
+2. Unzip it into a folder you will keep; Chrome loads the extension from that folder each time it starts.
+3. Open `chrome://extensions` and enable **Developer mode**.
+4. Choose **Load unpacked** and select the unzipped folder (the one containing `manifest.json`).
+
+To update, download the newer zip, replace the folder's contents and press the reload button on the AnchorDiff card in `chrome://extensions`.
+
+## Build from source
 
 ```sh
 npm install
 npm run build        # bundles into dist/
 ```
 
-Open `chrome://extensions`, enable Developer mode, choose **Load unpacked** and select `dist/`. Requires Chrome 116+.
+Then load `dist/` with **Load unpacked** as above.
 
 | Command | What it does |
 | :-- | :-- |
@@ -24,7 +35,7 @@ Open `chrome://extensions`, enable Developer mode, choose **Load unpacked** and 
 | `npm test` | Unit tests (vitest) |
 | `npm run check` | Lint, test and build |
 | `npm run icons` | Regenerate `icons/*.png` |
-| `npm run package` | Check, build and zip `dist/` for the Chrome Web Store |
+| `npm run package` | Check, build and zip `dist/` for a release or the Chrome Web Store |
 
 ## Using it
 
