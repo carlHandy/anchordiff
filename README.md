@@ -1,0 +1,57 @@
+# AnchorDiff
+
+A Manifest V3 Chrome extension that remembers where you stopped reading — as a quoted passage, not a pixel offset — on web pages, in-page reader views and PDFs, and reports what changed since you left when it can honestly tell.
+
+Local only: no backend, no accounts, no telemetry, no network requests except re-reading a PDF you already have open to fingerprint it.
+
+## Build and load
+
+```sh
+npm install
+npm run build        # bundles into dist/
+```
+
+Open `chrome://extensions`, enable Developer mode, choose **Load unpacked** and select `dist/`. Requires Chrome 116+.
+
+| Command | What it does |
+| :-- | :-- |
+| `npm run build` / `npm run watch` | Bundle with esbuild into `dist/` |
+| `npm run lint` | `tsc --noEmit` (strict) |
+| `npm test` | Unit tests (vitest) |
+| `npm run check` | Lint, test and build |
+| `npm run icons` | Regenerate `icons/*.png` |
+
+## Using it
+
+Clicking the toolbar icon opens the side panel and activates AnchorDiff on that tab (`activeTab`; nothing else is granted). To have positions saved and restored without clicking, grant site access from the panel, for one site or all sites. Access can be removed again under Settings.
+
+## What each surface supports
+
+| Surface | Capture | Restore | Diff |
+| :-- | :-- | :-- | :-- |
+| Web page (`html`) | Quote, heading path, ratio | Tiered fallback with a 1.5–3 s grace window | Paragraph / heading / code-block counts |
+| In-page reader view (`reader`) | Same, once the container settles | Same; shares its anchor with the page it came from | When a baseline exists |
+| pdf.js viewer (`pdf_js`) | Page, text-layer quote, box on page | Page + quote, else box on page | None kept |
+| Chrome's built-in PDF viewer (`pdf_native`) | Page number from `#page=N` or typed into the panel | Jump to that page | Never: reported as "Diff unavailable (built-in PDF)" |
+
+The side panel always shows which restore tier was used, and marks approximate ones.
+
+## Limits worth knowing
+
+- Chrome's own Reading mode runs in a browser side panel that extensions cannot see. "Reader" here means reader views rendered inside the page's DOM; ones rendered in an iframe or closed shadow root are not detected.
+- The built-in PDF viewer exposes neither text nor scroll position, so the page number is only known if the URL carries it or you enter it.
+- An edited paragraph counts as one added and one removed. Reordering is not counted.
+- Feeds and pages that keep rewriting themselves are reported as dynamic instead of being given a change count.
+
+## Where things live
+
+```
+src/shared/      types, docKey rules, text normalisation, storage (LRU), settings/denylist
+src/content/     entry point, HTML/reader capture + restore, diff engine, grace window, scroller
+src/pdf/         PDF fingerprint, pdf.js adapter, built-in viewer adapter
+src/background/  service worker: message routing, content-script registration, prune alarms
+src/sidepanel/   Preact UI
+tests/           doc-key, quote-matcher, diff-engine, storage, grace window
+```
+
+Anchors are stored in `chrome.storage.local`, block digests in IndexedDB. Defaults: 500 anchors, 25 MB, 180-day expiry, least recently used evicted first (`DEFAULT_LIMITS` in `src/shared/storage.ts`).

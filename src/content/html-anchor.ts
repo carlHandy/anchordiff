@@ -1,0 +1,673 @@
+import { clamp, clamp01, normalizeText } from "../shared/text";
+import type { DiffOutcome, DocDigest, QuoteAnchor, ReadingAnchor, RestoreResult } from "../shared/types";
+import { type Block, buildDigest, diffDigests, extractBlocks, summarizeDigest } from "./diff-engine";
+import { type Attempt, restoreWithGrace } from "./grace";
+import { type ArticleContainer, findArticleContainer } from "./reader-detect";
+import { type Scroller, type UserScrollWatcher, findScroller, scrollTopFor, topInset } from "./scroller";
+import { type CaptureResult, type Surface, SURFACE_LABEL } from "./surface";
+import { flashRange } from "./toast";
+
+/* ====================================================================== *
+ * Pure text matching. No DOM, no layout: unit-tested directly.
+ * ====================================================================== */
+
+export const QUOTE_MIN = 80;
+export const QUOTE_MAX = 240;
+export const CONTEXT_CHARS = 32;
+
+/** All block texts joined by single spaces, plus where each block starts. */
+export interface TextStream {
+  text: string;
+  starts: number[];
+}
+
+export function buildStream(texts: readonly string[]): TextStream {
+  const starts: number[] = new Array(texts.length);
+  let pos = 0;
+  for (let i = 0; i < texts.length; i++) {
+    starts[i] = pos;
+    pos += texts[i]!.length + 1;
+  }
+  return { text: texts.join(" "), starts };
+}
+
+/** Index of the block containing stream offset `offset` (binary search). */
+export function blockIndexAt(stream: TextStream, offset: number): number {
+  let lo = 0;
+  let hi = stream.starts.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (stream.starts[mid]! <= offset) lo = mid;
+    else hi = mid - 1;
+  }
+  return lo;
+}
+
+/**
+ * Cuts a quote of QUOTE_MIN..QUOTE_MAX chars starting at (or just after) `pos`,
+ * on word boundaries, with surrounding context. Near the end of the text the
+ * start moves back so the quote is still long enough to be distinctive.
+ */
+export function makeQuote(text: string, pos: number): QuoteAnchor | null {
+  if (!text) return null;
+  let start = clamp(Math.floor(pos), 0, text.length);
+
+  if (start > 0 && start < text.length && text[start - 1] !== " ") {
+    const space = text.indexOf(" ", start);
+    if (space >= 0 && space - start < 40) start = space + 1;
+  }
+  if (text.length - start < QUOTE_MIN) {
+    start = Math.max(0, text.length - QUOTE_MIN);
+    if (start > 0 && text[start - 1] !== " ") start = text.lastIndexOf(" ", start - 1) + 1;
+  }
+
+  let end = Math.min(text.length, start + QUOTE_MAX);
+  if (end < text.length && text[end] !== " ") {
+    const space = text.lastIndexOf(" ", end);
+    if (space >= start + QUOTE_MIN) end = space;
+  }
+
+  const exact = text.slice(start, end).trim();
+  if (!exact) return null;
+  const quote: QuoteAnchor = { exact, charOffset: start };
+  const prefix = text.slice(Math.max(0, start - CONTEXT_CHARS), start);
+  const suffix = text.slice(end, end + CONTEXT_CHARS);
+  if (prefix) quote.prefix = prefix;
+  if (suffix) quote.suffix = suffix;
+  return quote;
+}
+
+export interface QuoteMatch {
+  start: number;
+  end: number;
+  /** false when the text was matched approximately after an edit. */
+  exact: boolean;
+  score: number;
+}
+
+/** Fraction of `expected` matched reading backwards from the end of both strings. */
+function tailMatch(actual: string, expected: string): number {
+  let n = 0;
+  while (n < actual.length && n < expected.length && actual[actual.length - 1 - n] === expected[expected.length - 1 - n]) n++;
+  return expected.length ? n / expected.length : 0;
+}
+
+function headMatch(actual: string, expected: string): number {
+  let n = 0;
+  while (n < actual.length && n < expected.length && actual[n] === expected[n]) n++;
+  return expected.length ? n / expected.length : 0;
+}
+
+function contextScore(text: string, start: number, end: number, q: QuoteAnchor): number {
+  let score = 0;
+  if (q.prefix) score += 2 * tailMatch(text.slice(Math.max(0, start - q.prefix.length), start), q.prefix);
+  if (q.suffix) score += 2 * headMatch(text.slice(end, end + q.suffix.length), q.suffix);
+  if (typeof q.charOffset === "number" && text.length) {
+    score += 1 - Math.min(1, Math.abs(start - q.charOffset) / text.length);
+  }
+  return score;
+}
+
+/** Dice coefficient over word multisets. */
+function tokenSimilarity(a: string, b: string): number {
+  const wa = a.split(" ").filter(Boolean);
+  const wb = b.split(" ").filter(Boolean);
+  if (!wa.length || !wb.length) return 0;
+  const counts = new Map<string, number>();
+  for (const w of wa) counts.set(w, (counts.get(w) ?? 0) + 1);
+  let shared = 0;
+  for (const w of wb) {
+    const c = counts.get(w);
+    if (c) {
+      counts.set(w, c - 1);
+      shared++;
+    }
+  }
+  return (2 * shared) / (wa.length + wb.length);
+}
+
+const MAX_EXACT_CANDIDATES = 64;
+const FUZZY_THRESHOLD = 0.6;
+
+/**
+ * Locates a saved quote in the current text stream.
+ *
+ * Exact occurrences win; when the same text appears more than once, the
+ * surrounding prefix/suffix and the original offset pick between them. If the
+ * passage was edited, pieces of the quote are used as probes and a candidate
+ * is accepted when most of its words still match.
+ */
+export function findQuote(text: string, q: QuoteAnchor): QuoteMatch | null {
+  const exact = q.exact;
+  if (!exact || !text) return null;
+
+  let best: QuoteMatch | null = null;
+  let from = 0;
+  for (let n = 0; n < MAX_EXACT_CANDIDATES; n++) {
+    const i = text.indexOf(exact, from);
+    if (i < 0) break;
+    const end = i + exact.length;
+    const score = contextScore(text, i, end, q);
+    if (!best || score > best.score) best = { start: i, end, exact: true, score };
+    from = i + 1;
+  }
+  if (best) return best;
+
+  const len = exact.length;
+  if (len < 24) return null;
+  const piece = clamp(Math.floor(len / 3), 16, 40);
+  const seen = new Set<number>();
+  for (const offset of [0, Math.floor((len - piece) / 2), len - piece]) {
+    const probe = exact.slice(offset, offset + piece);
+    from = 0;
+    for (let n = 0; n < 16; n++) {
+      const i = text.indexOf(probe, from);
+      if (i < 0) break;
+      from = i + 1;
+      const start = Math.max(0, i - offset);
+      if (seen.has(start)) continue;
+      seen.add(start);
+      const end = Math.min(text.length, start + len);
+      const similarity = tokenSimilarity(text.slice(start, end), exact);
+      if (similarity < FUZZY_THRESHOLD) continue;
+      const score = similarity * 4 + contextScore(text, start, end, q);
+      if (!best || score > best.score) best = { start, end, exact: false, score };
+    }
+  }
+  return best;
+}
+
+export interface HeadingRef {
+  text: string;
+  level: number;
+}
+
+/** Outermost-to-innermost heading texts ending at `headings[index]`, at most `maxDepth` long. */
+export function headingPathFor(headings: readonly HeadingRef[], index: number, maxDepth = 4): string[] {
+  const path: string[] = [];
+  let level = Infinity;
+  for (let i = index; i >= 0 && path.length < maxDepth; i--) {
+    const h = headings[i]!;
+    if (h.level < level) {
+      path.unshift(h.text);
+      level = h.level;
+      if (level <= 1) break;
+    }
+  }
+  return path;
+}
+
+/**
+ * Index of the heading a saved path points at, or -1. The last path entry must
+ * match a heading's text; ancestors only disambiguate between repeated titles
+ * ("Examples", "Notes"...), so a renamed parent section does not lose the match.
+ */
+export function matchHeadingPath(headings: readonly HeadingRef[], path: readonly string[]): number {
+  const leaf = path[path.length - 1];
+  if (!leaf) return -1;
+  let best = -1;
+  let bestScore = -1;
+  for (let i = 0; i < headings.length; i++) {
+    if (headings[i]!.text !== leaf) continue;
+    const candidate = headingPathFor(headings, i, path.length);
+    let score = 0;
+    for (let k = 1; k <= Math.min(candidate.length, path.length); k++) {
+      if (candidate[candidate.length - k] === path[path.length - k]) score++;
+      else break;
+    }
+    if (score > bestScore) {
+      best = i;
+      bestScore = score;
+    }
+  }
+  return best;
+}
+
+/* ====================================================================== *
+ * DOM capture and restoration for "html" and "reader" surfaces.
+ * ====================================================================== */
+
+interface Model {
+  container: ArticleContainer;
+  blocks: Block[];
+  /** Indices into `blocks` of the headings. */
+  headingIdx: number[];
+  index: Map<Element, number>;
+  stream: TextStream;
+  digest: DocDigest;
+  scroller: Scroller;
+}
+
+/** Text below the top edge is placed this far under it on restore, so it is not flush against the edge. */
+const RESTORE_PAD_PX = 12;
+/** A block needs at least this much below the top edge to count as "being read". */
+const MIN_VISIBLE_PX = 12;
+/** A page whose content hash changed this many times while open is treated as dynamic. */
+const DYNAMIC_CHANGE_COUNT = 3;
+
+function rectOf(el: Element): DOMRect | null {
+  const r = el.getBoundingClientRect();
+  return r.width === 0 && r.height === 0 ? null : r;
+}
+
+/** Client rect of the character at a normalized-text offset inside a block (approximate within a line). */
+function rangeAtOffset(el: Element, offset: number, length = 1): Range | null {
+  const walker = el.ownerDocument.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+  const range = el.ownerDocument.createRange();
+  let seen = 0;
+  let started = false;
+  const endOffset = offset + length;
+  for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
+    const raw = node.data;
+    const norm = normalizeText(raw).length;
+    if (!norm) continue;
+    const span = norm + (seen > 0 && /^\s/.test(raw) ? 1 : 0);
+    const at = (target: number) => clamp(Math.round(((target - seen) / span) * raw.length), 0, raw.length);
+    if (!started && seen + span > offset) {
+      range.setStart(node, at(offset));
+      started = true;
+    }
+    if (started && seen + span >= endOffset) {
+      range.setEnd(node, at(endOffset));
+      return range;
+    }
+    seen += span;
+  }
+  if (!started) return null;
+  range.setEndAfter(el.lastChild ?? el);
+  return range;
+}
+
+function cssHint(el: Element, stop: Element): string {
+  const parts: string[] = [];
+  for (let cur: Element | null = el; cur && cur !== stop && parts.length < 5; cur = cur.parentElement) {
+    if (cur.id) {
+      parts.unshift(`#${CSS.escape(cur.id)}`);
+      break;
+    }
+    let nth = 1;
+    for (let sib = cur.previousElementSibling; sib; sib = sib.previousElementSibling) {
+      if (sib.localName === cur.localName) nth++;
+    }
+    parts.unshift(`${cur.localName}:nth-of-type(${nth})`);
+  }
+  return parts.join(" > ");
+}
+
+function caretAt(doc: Document, x: number, y: number): { node: Node; offset: number } | null {
+  if (typeof doc.caretPositionFromPoint === "function") {
+    const p = doc.caretPositionFromPoint(x, y);
+    return p ? { node: p.offsetNode, offset: p.offset } : null;
+  }
+  const r = doc.caretRangeFromPoint?.(x, y);
+  return r ? { node: r.startContainer, offset: r.startOffset } : null;
+}
+
+export class HtmlSurface implements Surface {
+  private model: Model | null = null;
+  private dirty = true;
+  private readonly observer: MutationObserver;
+  private lastTextDigest: string | undefined;
+  private digestChanges = 0;
+  private authGated = false;
+  private readonly aborts = new Set<() => void>();
+
+  constructor(
+    readonly surface: "html" | "reader",
+    private readonly watcher: UserScrollWatcher,
+    private readonly doc: Document = document,
+  ) {
+    this.observer = new MutationObserver(() => (this.dirty = true));
+    this.observer.observe(doc.body ?? doc.documentElement, { childList: true, subtree: true, characterData: true });
+  }
+
+  dispose(): void {
+    for (const abort of [...this.aborts]) abort(); // stop any restore still in its grace window
+    this.observer.disconnect();
+    this.model = null;
+  }
+
+  /** Cancellation source for a running restore: manual scrolling, or this surface being torn down. */
+  private onCancel(fn: () => void): () => void {
+    const off = this.watcher.subscribe(fn);
+    this.aborts.add(fn);
+    return () => {
+      off();
+      this.aborts.delete(fn);
+    };
+  }
+
+  ownsScroll(target: EventTarget | null): boolean {
+    const el = this.getModel().scroller.el;
+    return el ? target === el : target === this.doc || target === this.doc.documentElement;
+  }
+
+  /** Blocks, text stream and digest for the current DOM; rebuilt only after mutations. */
+  private getModel(): Model {
+    if (this.observer.takeRecords().length) this.dirty = true;
+    if (this.model && !this.dirty && this.model.container.el.isConnected) return this.model;
+
+    const container = findArticleContainer(this.doc);
+    const { blocks, truncated } = extractBlocks(container.el);
+    const index = new Map<Element, number>();
+    const headingIdx: number[] = [];
+    blocks.forEach((b, i) => {
+      index.set(b.el, i);
+      if (b.kind === "heading") headingIdx.push(i);
+    });
+    this.model = {
+      container,
+      blocks,
+      headingIdx,
+      index,
+      stream: buildStream(blocks.map((b) => b.text)),
+      digest: buildDigest(blocks, { kind: container.kind, sig: container.sig }, { truncated }),
+      scroller: findScroller(container.el),
+    };
+    this.dirty = false;
+    return this.model;
+  }
+
+  private isDynamic(m: Model): boolean {
+    return m.container.feedLike || this.digestChanges >= DYNAMIC_CHANGE_COUNT;
+  }
+
+  /** A login wall where the article used to be: password field, and most of the text gone. */
+  private looksAuthGated(baseline: DocDigest, m: Model): boolean {
+    if (!this.doc.querySelector("input[type='password']")) return false;
+    return m.digest.paragraphs.length < Math.max(3, baseline.paragraphs.length * 0.3);
+  }
+
+  /* ------------------------------ capture ------------------------------ */
+
+  capture(keep?: ReadingAnchor["location"]): CaptureResult | null {
+    const m = this.getModel();
+    if (this.authGated) {
+      // Do not replace a real baseline with a snapshot of a sign-in page.
+      if (this.doc.querySelector("input[type='password']")) return null;
+      this.authGated = false;
+    }
+
+    const sums = summarizeDigest(m.digest);
+    if (this.lastTextDigest !== undefined && this.lastTextDigest !== sums.textDigest) this.digestChanges++;
+    this.lastTextDigest = sums.textDigest;
+
+    const dynamic = this.isDynamic(m);
+    return {
+      location: keep ?? this.captureLocation(m),
+      digest: dynamic ? { ...m.digest, dynamic: true } : m.digest,
+      contentHash: sums.textDigest,
+      diffMeta: dynamic ? { supported: false, reason: "dynamic_spa", ...sums } : { supported: true, reason: "ok", ...sums },
+    };
+  }
+
+  private blockIndexOf(m: Model, el: Element | null): number {
+    for (let cur = el; cur && cur !== m.container.el.parentElement; cur = cur.parentElement) {
+      const i = m.index.get(cur);
+      if (i !== undefined) return i;
+    }
+    return -1;
+  }
+
+  /**
+   * The block the reader is at. Preference order:
+   *  1. a block that straddles the top edge of the viewport (they are mid-way through it);
+   *  2. the first block whose top sits in the top 25% of the viewport;
+   *  3. the first block further down.
+   * Found by hit-testing a few points instead of measuring every block, so
+   * cost does not grow with document length.
+   */
+  private findFocal(m: Model, top: number, height: number): { index: number; rect: DOMRect } | null {
+    const s = m.scroller;
+    const box = m.container.el.getBoundingClientRect();
+    const left = Math.max(box.left, s.clientLeft());
+    const right = Math.min(box.right, s.clientLeft() + s.width());
+    const span = right > left ? right - left : s.width();
+    const origin = right > left ? left : s.clientLeft();
+    const xs = [0.5, 0.25, 0.75].map((f) => origin + span * f);
+    const ys = [3, ...[0.06, 0.12, 0.18, 0.25, 0.35, 0.5, 0.75].map((f) => height * f)].map((dy) => top + dy);
+
+    let hit = -1;
+    probe: for (const y of ys) {
+      for (const x of xs) {
+        hit = this.blockIndexOf(m, this.doc.elementFromPoint(x, y));
+        if (hit >= 0) break probe;
+      }
+    }
+    if (hit < 0) return null;
+
+    // Hit-testing can skip short blocks between probe points; step back to the first one below the top edge.
+    for (let i = hit - 1, steps = 0; i >= 0 && steps < 200; i--, steps++) {
+      const r = rectOf(m.blocks[i]!.el);
+      if (!r) continue;
+      if (r.bottom <= top + MIN_VISIBLE_PX) break;
+      hit = i;
+      if (r.top < top) break; // this one straddles the edge
+    }
+    let rect = rectOf(m.blocks[hit]!.el);
+    // A block with only a sliver left on screen has been read; move on to the next visible one.
+    for (let i = hit + 1; rect && rect.bottom <= top + MIN_VISIBLE_PX && i < m.blocks.length && i <= hit + 20; i++) {
+      const next = rectOf(m.blocks[i]!.el);
+      if (!next) continue;
+      hit = i;
+      rect = next;
+    }
+    return rect ? { index: hit, rect } : null;
+  }
+
+  private captureLocation(m: Model): ReadingAnchor["location"] {
+    const s = m.scroller;
+    const inset = topInset(s);
+    const top = s.clientTop() + inset;
+    const height = Math.max(1, s.height() - inset);
+    const max = s.max();
+
+    const location: ReadingAnchor["location"] = {
+      viewportRatio: max > 0 ? clamp01(s.top() / max) : 0,
+      scrollTopPx: Math.round(s.top()),
+      zoom: window.devicePixelRatio,
+    };
+
+    const focal = this.findFocal(m, top, height);
+    if (!focal) return location;
+    const block = m.blocks[focal.index]!;
+
+    // Where in the block the viewport's top edge falls.
+    let offsetInBlock = 0;
+    if (focal.rect.top < top - 4) {
+      const caret = caretAt(this.doc, focal.rect.left + Math.min(8, focal.rect.width / 2), top + 6);
+      if (caret && block.el.contains(caret.node)) {
+        const before = this.doc.createRange();
+        before.setStart(block.el, 0);
+        before.setEnd(caret.node, caret.offset);
+        offsetInBlock = normalizeText(before.toString()).length;
+      } else if (focal.rect.height > 0) {
+        offsetInBlock = Math.floor(((top - focal.rect.top) / focal.rect.height) * block.text.length);
+      }
+      offsetInBlock = clamp(offsetInBlock, 0, Math.max(0, block.text.length - 1));
+    }
+    const quote = makeQuote(m.stream.text, m.stream.starts[focal.index]! + offsetInBlock);
+    if (quote) location.quote = quote;
+
+    // Section context: nearest heading at or before the focal block.
+    let h = -1;
+    for (let lo = 0, hi = m.headingIdx.length - 1; lo <= hi; ) {
+      const mid = (lo + hi) >> 1;
+      if (m.headingIdx[mid]! <= focal.index) {
+        h = mid;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    let headingEl: Element | undefined;
+    if (h >= 0) {
+      const refs = m.headingIdx.map((i) => m.blocks[i]!);
+      location.headingPath = headingPathFor(refs, h);
+      headingEl = refs[h]!.el;
+      const extent = this.sectionExtent(m, h);
+      if (extent && extent.bottom > extent.top) {
+        location.sectionRatio = clamp01((top - extent.top) / (extent.bottom - extent.top));
+      }
+    }
+
+    const id = block.el.id || headingEl?.id;
+    if (id) location.elementId = id;
+    location.cssSelectorHint = cssHint(block.el, m.container.el);
+    return location;
+  }
+
+  /** Client-space top/bottom of the section opened by heading number `h` (index into headingIdx). */
+  private sectionExtent(m: Model, h: number): { top: number; bottom: number } | null {
+    const heading = m.blocks[m.headingIdx[h]!]!;
+    const start = rectOf(heading.el);
+    if (!start) return null;
+    for (let n = h + 1; n < m.headingIdx.length; n++) {
+      const next = m.blocks[m.headingIdx[n]!]!;
+      if (next.level > heading.level) continue;
+      const r = rectOf(next.el);
+      if (r) return { top: start.top, bottom: r.top };
+    }
+    return { top: start.top, bottom: m.container.el.getBoundingClientRect().bottom };
+  }
+
+  /* ------------------------------ restore ------------------------------ */
+
+  /** Best restoration currently possible, following the fallback chain for HTML/reader. */
+  private attempt(anchor: ReadingAnchor): Attempt | null {
+    const m = this.getModel();
+    const s = m.scroller;
+    const loc = anchor.location;
+    const inset = topInset(s);
+
+    // Tier: normalized quote + prefix/suffix.
+    if (loc.quote?.exact) {
+      const match = findQuote(m.stream.text, loc.quote);
+      if (match) {
+        const bi = blockIndexAt(m.stream, match.start);
+        const block = m.blocks[bi]!;
+        const within = match.start - m.stream.starts[bi]!;
+        const range = within > 0 ? rangeAtOffset(block.el, within) : null;
+        const y = range?.getClientRects()[0]?.top ?? rectOf(block.el)?.top;
+        if (y !== undefined) {
+          return {
+            tier: "html_quote_match",
+            rank: 2,
+            top: scrollTopFor(s, y, inset + RESTORE_PAD_PX),
+            scroller: s,
+            approx: !match.exact,
+            highlight: () => {
+              const quoteRange = rangeAtOffset(block.el, within, Math.min(match.end - match.start, block.text.length - within));
+              if (quoteRange) flashRange(quoteRange);
+            },
+          };
+        }
+      }
+    }
+
+    // Tier: element id, or heading path + position within that section.
+    const section = this.attemptSection(m, loc, inset);
+    if (section) return section;
+
+    // Tier: clamped viewport ratio.
+    if (typeof loc.viewportRatio === "number" && s.max() > 0) {
+      return { tier: "viewport_ratio", rank: 5, top: clamp01(loc.viewportRatio) * s.max(), scroller: s, approx: true };
+    }
+
+    // Tier: raw pixel offset, only when content and zoom are provably the same.
+    if (
+      typeof loc.scrollTopPx === "number" &&
+      anchor.identity.contentHash === summarizeDigest(m.digest).textDigest &&
+      loc.zoom === window.devicePixelRatio
+    ) {
+      return { tier: "scroll_top_px", rank: 6, top: clamp(loc.scrollTopPx, 0, s.max()), scroller: s };
+    }
+    return null;
+  }
+
+  private attemptSection(m: Model, loc: ReadingAnchor["location"], inset: number): Attempt | null {
+    const s = m.scroller;
+    let h = -1;
+
+    if (loc.elementId) {
+      const el = this.doc.getElementById(loc.elementId);
+      const bi = el ? m.index.get(el) : undefined;
+      if (el && bi !== undefined && m.blocks[bi]!.kind === "heading") {
+        h = m.headingIdx.indexOf(bi);
+      } else if (el) {
+        const r = rectOf(el);
+        if (r) {
+          return { tier: "heading_section_ratio", rank: 3, top: scrollTopFor(s, r.top, inset + RESTORE_PAD_PX), scroller: s };
+        }
+      }
+    }
+    if (h < 0 && loc.headingPath?.length) {
+      h = matchHeadingPath(m.headingIdx.map((i) => m.blocks[i]!), loc.headingPath);
+    }
+    if (h < 0) return null;
+
+    const extent = this.sectionExtent(m, h);
+    if (!extent) return null;
+    const ratio = clamp01(loc.sectionRatio ?? 0);
+    const y = extent.top + ratio * Math.max(0, extent.bottom - extent.top);
+    // At ratio 0 the heading itself is the target, so give it the usual padding.
+    return {
+      tier: "heading_section_ratio",
+      rank: 3,
+      top: scrollTopFor(s, y, inset + (ratio === 0 ? RESTORE_PAD_PX : 0)),
+      scroller: s,
+      approx: true,
+    };
+  }
+
+  async restore(anchor: ReadingAnchor, opts: { grace: boolean }): Promise<RestoreResult> {
+    const label = SURFACE_LABEL[this.surface];
+    const { attempt, cancelled } = await restoreWithGrace({
+      attempt: () => this.attempt(anchor),
+      observeRoot: this.doc.body ?? this.doc.documentElement,
+      onUserScroll: (fn) => this.onCancel(fn),
+      grace: opts.grace,
+    });
+
+    if (!attempt) {
+      return {
+        restored: false,
+        tier: "none",
+        badgeText: cancelled ? "Not restored: you scrolled first" : "Saved position not found on this page",
+      };
+    }
+    if (!cancelled) attempt.highlight?.();
+
+    switch (attempt.tier) {
+      case "html_quote_match":
+        return {
+          restored: true,
+          tier: attempt.tier,
+          badgeText: `Restored via ${attempt.approx ? "approximate quote match" : "quote match"} (${label})`,
+        };
+      case "heading_section_ratio":
+        return { restored: true, tier: attempt.tier, badgeText: `Restored via heading section (${label}), approximate` };
+      case "scroll_top_px":
+        return { restored: true, tier: attempt.tier, badgeText: `Restored via saved scroll offset (${label})` };
+      default:
+        return { restored: true, tier: "viewport_ratio", badgeText: `Restored via scroll ratio (${label}), approximate` };
+    }
+  }
+
+  /* -------------------------------- diff -------------------------------- */
+
+  diff(baseline: DocDigest | undefined, previous: ReadingAnchor | undefined): DiffOutcome {
+    if (!baseline || !previous) return { available: false, reason: "no_baseline" };
+    const m = this.getModel();
+    this.authGated = this.looksAuthGated(baseline, m);
+    if (this.authGated) {
+      return {
+        available: false,
+        reason: "auth_gated",
+        detail: "This looks like a sign-in page, not the document you saved.",
+      };
+    }
+    const current = this.isDynamic(m) ? { ...m.digest, dynamic: true } : m.digest;
+    return diffDigests(baseline, current, { docKey: previous.docKey, anchorId: previous.anchorId });
+  }
+}
