@@ -107,6 +107,33 @@ export interface DocDigest {
   truncated?: boolean;
   /** Feed-like or repeatedly mutating page; counts would be noise. */
   dynamic?: boolean;
+  /** Text was appended while the page was open (load-on-scroll), so the digest covers only what had loaded. */
+  grows?: boolean;
+  /**
+   * Paragraphs that change on their own (a clock, a live counter, "3 hours ago"). A bare string is
+   * the hash-only form written by an earlier build.
+   */
+  volatile?: Array<VolatileRef | string>;
+  /**
+   * Hash of the text with its numbers masked, by index into `paragraphs`. Kept only for short
+   * paragraphs that contain a number, so a later visit can tell that nothing else in them changed.
+   */
+  masked?: Record<number, string>;
+  /** Paragraphs that had replaced the previous visit's text with only numbers changed: once more and they are volatile. */
+  suspects?: string[];
+}
+
+/** A paragraph known to change on its own, with enough to recognise it after its text has moved on. */
+export interface VolatileRef {
+  hash: string;
+  /** Length of the normalized text. */
+  len?: number;
+  /** Hash of the text with its numbers masked, when it has any. */
+  masked?: string;
+  /** Selector for the element inside the article container. */
+  path?: string;
+  /** Visits in a row on which it had not changed. */
+  idle?: number;
 }
 
 /** A diff is either a real summary or an explicit reason there is none. */

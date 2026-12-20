@@ -88,7 +88,10 @@ The side panel always shows which restore tier was used, and marks approximate o
 - Chrome's built-in PDF viewer exposes neither text nor scroll position, so the page number is only known if the URL carries it or you enter it.
 - Firefox does not let extensions run in its built-in PDF viewer at all, so `pdf_native` is Chrome-only; the panel shows "Not active" on PDFs opened there. PDFs shown by a website's own pdf.js viewer work in both browsers.
 - An edited paragraph counts as one added and one removed. Reordering is not counted.
-- Feeds and pages that keep rewriting themselves are reported as dynamic instead of being given a change count.
+- Feeds and pages that keep rewriting themselves are reported as dynamic instead of being given a change count. A page that only rewrites a line or two (a clock, a live counter) keeps its count, with that text left out.
+- A short line that differs on every visit in its numbers only ("3 hours ago", a view count) is counted the first time, and left out from the next visit on if it does so again. A line that changes in words is always counted.
+- On pages that load more text as you scroll, only the part loaded on both visits is compared, and restoring scrolls to the end of the page for up to 8 seconds to make it load as far as the saved position. If the page stops loading first, the panel says the position was not reached.
+- After a link inside a single-page app, a saved position is not restored once you have started scrolling the new page.
 
 ## Where things live
 
