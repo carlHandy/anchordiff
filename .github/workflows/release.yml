@@ -1,0 +1,84 @@
+# Publishes a GitHub release when a version tag is pushed: runs the checks, builds the
+# Chrome, Firefox and source zips with `npm run package`, and attaches them.
+#
+# To release: bump the version in manifest.json and package.json, commit, then
+#   git tag v<version> && git push origin main v<version>
+#
+# It can also be run by hand from the Actions tab for a tag that already exists.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to release, for example v0.3.2
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.TAG }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Check the tag matches the manifest version
+        run: |
+          version=$(node -p "require('./manifest.json').version")
+          if [ "v$version" != "$TAG" ]; then
+            echo "::error::Tag $TAG does not match manifest.json version $version"
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      - run: npm ci
+
+      # Lint, tests and build, then the three zips.
+      - run: npm run package
+
+      - name: Write the release notes
+        run: |
+          chrome_min=$(node -p "require('./dist/manifest.json').minimum_chrome_version")
+          firefox_min=$(node -p "parseInt(require('./dist-firefox/manifest.json').browser_specific_settings.gecko.strict_min_version)")
+          {
+            echo "## Install"
+            echo
+            echo "**Chrome ${chrome_min}+**: download \`anchordiff-${VERSION}.zip\`, unzip it into a folder you will keep, open \`chrome://extensions\`, enable **Developer mode**, choose **Load unpacked** and select the folder."
+            echo
+            echo "**Firefox ${firefox_min}+ (desktop)**: download \`anchordiff-${VERSION}-firefox.zip\`, open \`about:debugging#/runtime/this-firefox\`, choose **Load Temporary Add-on…** and select the zip. Release builds of Firefox only keep unsigned add-ons until the browser is closed."
+            echo
+            echo "## Checksums (SHA-256)"
+            echo
+            for zip in anchordiff-"${VERSION}"*.zip; do
+              echo "- \`${zip}\`: \`$(sha256sum "$zip" | cut -d' ' -f1)\`"
+            done
+            echo
+          } > release-notes.md
+          cat release-notes.md
+
+      # GitHub's generated list of changes since the previous tag follows the notes above.
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$TAG" anchordiff-"${VERSION}"*.zip \
+            --verify-tag \
+            --title "AnchorDiff ${VERSION}" \
+            --notes-file release-notes.md \
+            --generate-notes
