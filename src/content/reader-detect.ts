@@ -67,14 +67,11 @@ export function findArticleContainer(doc: Document = document): ArticleContainer
   return describe(doc.body ?? doc.documentElement, "body", feedLike);
 }
 
-/** Resolves once `root` has had no DOM mutations for `quietMs` (but not before `minMs`), or after `maxMs`. */
-export function waitForSettle(root: Node, opts: { quietMs?: number; maxMs?: number; minMs?: number } = {}): Promise<void> {
+/** Resolves once `root` has had no DOM mutations for `quietMs`, or after `maxMs`. */
+export function waitForSettle(root: Node, opts: { quietMs?: number; maxMs?: number } = {}): Promise<void> {
   const quietMs = opts.quietMs ?? 300;
   const maxMs = opts.maxMs ?? 2500;
-  const minMs = opts.minMs ?? 0;
   return new Promise((resolve) => {
-    const started = performance.now();
-    const wait = () => Math.max(quietMs, minMs - (performance.now() - started));
     let quiet: ReturnType<typeof setTimeout>;
     const finish = () => {
       observer.disconnect();
@@ -84,10 +81,10 @@ export function waitForSettle(root: Node, opts: { quietMs?: number; maxMs?: numb
     };
     const observer = new MutationObserver(() => {
       clearTimeout(quiet);
-      quiet = setTimeout(finish, wait());
+      quiet = setTimeout(finish, quietMs);
     });
     observer.observe(root, { childList: true, subtree: true, characterData: true });
-    quiet = setTimeout(finish, wait());
+    quiet = setTimeout(finish, quietMs);
     const cap = setTimeout(finish, maxMs);
   });
 }

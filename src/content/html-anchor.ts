@@ -1,6 +1,14 @@
 import { clamp, clamp01, normalizeText } from "../shared/text";
 import type { DiffOutcome, DocDigest, QuoteAnchor, ReadingAnchor, RestoreResult } from "../shared/types";
-import { type Block, buildDigest, classifyChange, diffDigests, extractBlocks, summarizeDigest } from "./diff-engine";
+import {
+  type Block,
+  buildDigest,
+  classifyChange,
+  diffDigests,
+  extractBlocks,
+  summarizeDigest,
+  volatileSuccessors,
+} from "./diff-engine";
 import { type Attempt, restoreWithGrace } from "./grace";
 import { type ArticleContainer, findArticleContainer } from "./reader-detect";
 import { type Scroller, type UserScrollWatcher, findScroller, scrollTopFor, topInset } from "./scroller";
@@ -244,6 +252,8 @@ const MIN_VISIBLE_PX = 12;
 const DYNAMIC_CHANGE_COUNT = 3;
 /** Bound on remembered self-rewriting block hashes; a page that exceeds it is forgotten and re-learned. */
 const MAX_VOLATILE = 2000;
+/** At most this many self-rewriting paragraphs are remembered between visits. */
+const MAX_STORED_VOLATILE = 200;
 
 function rectOf(el: Element): DOMRect | null {
   const r = el.getBoundingClientRect();
@@ -315,6 +325,8 @@ export class HtmlSurface implements Surface {
   private grew = false;
   /** Hashes of blocks this page has been seen replacing on its own (a clock, a live counter). */
   private readonly volatile = new Set<string>();
+  /** Bumped when text arrives, goes away or is re-rendered; self-rewriting blocks do not count. */
+  private contentVersion = 0;
   /** Scroll range when a restore started scrolling to the end to make the page load more. */
   private loadFrom: number | undefined;
   private authGated = false;
@@ -377,6 +389,7 @@ export class HtmlSurface implements Surface {
     const hashes = blocks.map((b) => b.hash);
     if (this.lastHashes) {
       const change = classifyChange(this.lastHashes, hashes);
+      if (change.kind === "growth" || change.kind === "other") this.contentVersion++;
       if (change.kind === "growth") this.grew = true;
       else if (change.kind === "rewrite") {
         if (this.volatile.size > MAX_VOLATILE) this.volatile.clear();
@@ -393,10 +406,22 @@ export class HtmlSurface implements Surface {
     return this.volatile.size ? hashes.filter((h) => !this.volatile.has(h)) : (hashes as string[]);
   }
 
-  /** The digest as stored and compared: flagged when the page is dynamic or loads more as you scroll. */
+  /**
+   * The digest as stored and compared: flagged when the page is dynamic or loads more as you
+   * scroll, and naming the paragraphs it rewrites on its own so a later visit knows them too.
+   */
   private flagged(m: Model, digest: DocDigest = m.digest): DocDigest {
     const dynamic = this.isDynamic(m);
-    return dynamic || this.grew ? { ...digest, ...(dynamic && { dynamic }), ...(this.grew && { grows: true }) } : digest;
+    const volatile = this.volatile.size
+      ? digest.paragraphs.filter((h) => this.volatile.has(h)).slice(0, MAX_STORED_VOLATILE)
+      : [];
+    if (!dynamic && !this.grew && !volatile.length) return digest;
+    return {
+      ...digest,
+      ...(dynamic && { dynamic }),
+      ...(this.grew && { grows: true }),
+      ...(volatile.length && { volatile }),
+    };
   }
 
   private isDynamic(m: Model): boolean {
@@ -678,6 +703,7 @@ export class HtmlSurface implements Surface {
       attempt: () => this.attempt(anchor, opts.grace),
       observeRoot: this.doc.body ?? this.doc.documentElement,
       onUserScroll: (fn) => this.onCancel(fn),
+      contentVersion: () => this.contentVersion,
       grace: opts.grace,
     });
     const cancelled = result.cancelled;
@@ -737,6 +763,8 @@ export class HtmlSurface implements Surface {
       };
     }
     // Blocks the page rewrites on its own would show up as changes on every visit; compare without them.
+    // Ones learned on an earlier visit are recognised by where they stand, since their text has moved on.
+    for (const h of volatileSuccessors(baseline, m.digest.paragraphs)) this.volatile.add(h);
     const paragraphs = this.stable(m.digest.paragraphs);
     const selfRewritten = m.digest.paragraphs.length - paragraphs.length;
     const current = this.flagged(m, selfRewritten ? { ...m.digest, paragraphs } : m.digest);

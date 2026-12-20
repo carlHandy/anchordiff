@@ -192,6 +192,38 @@ describe("restoreWithGrace", () => {
     expect(s.calls).toEqual([1000, 2000, 3000, target]);
   });
 
+  it("ignores DOM noise when the caller reports content changes itself", async () => {
+    const s = fakeScroller();
+    const input = userInput();
+    // A clock: the DOM never goes quiet, the content never changes.
+    const clock = setInterval(() => document.body.append(document.createElement("span")), 10);
+    const started = performance.now();
+    await restoreWithGrace({
+      attempt: () => ({ tier: "html_quote_match", rank: 2, top: 100, scroller: s }),
+      observeRoot: document.body,
+      onUserScroll: input.subscribe,
+      contentVersion: () => 0,
+      ...FAST,
+    });
+    clearInterval(clock);
+    expect(performance.now() - started).toBeLessThan(FAST.maxMs - 50);
+  });
+
+  it("stays open while the reported content keeps changing", async () => {
+    const s = fakeScroller();
+    const input = userInput();
+    let version = 0;
+    const started = performance.now();
+    await restoreWithGrace({
+      attempt: () => ({ tier: "html_quote_match", rank: 2, top: 100, scroller: s }),
+      observeRoot: document.body,
+      onUserScroll: input.subscribe,
+      contentVersion: () => version++,
+      ...FAST,
+    });
+    expect(performance.now() - started).toBeGreaterThanOrEqual(FAST.maxMs - 20);
+  });
+
   it("gives up on a loading attempt when the page stops delivering", async () => {
     const s = fakeScroller();
     const input = userInput();

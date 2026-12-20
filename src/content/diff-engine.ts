@@ -141,6 +141,46 @@ function loadedDiff(base: string[], current: string[]): ReturnType<typeof multis
   };
 }
 
+/** How far to look for a surviving neighbour when locating a rewritten paragraph's slot. */
+const SLOT_REACH = 3;
+
+/**
+ * The paragraphs in `current` that stand where the baseline's `volatile`
+ * paragraphs stood: the same hash if it has not changed, otherwise the new
+ * paragraph found in the same slot, located by the nearest neighbours that
+ * survived. This is how knowledge that a paragraph rewrites itself carries
+ * over to a later visit, where its text is different again.
+ */
+export function volatileSuccessors(baseline: DocDigest, current: readonly string[]): string[] {
+  if (!baseline.volatile?.length) return [];
+  const base = baseline.paragraphs;
+  const inBase = new Set(base);
+  const at = new Map<string, number>();
+  current.forEach((h, j) => {
+    if (!at.has(h)) at.set(h, j);
+  });
+  const volatile = new Set(baseline.volatile);
+  const out: string[] = [];
+  for (let i = 0; i < base.length && volatile.size; i++) {
+    const hash = base[i]!;
+    if (!volatile.delete(hash)) continue;
+    if (at.has(hash)) {
+      out.push(hash);
+      continue;
+    }
+    for (let d = 1; d <= SLOT_REACH; d++) {
+      const before = i - d >= 0 ? at.get(base[i - d]!) : undefined;
+      const after = i + d < base.length ? at.get(base[i + d]!) : undefined;
+      const j = before !== undefined ? before + d : after !== undefined ? after - d : -1;
+      if (j < 0) continue;
+      const candidate = current[j];
+      if (candidate !== undefined && !inBase.has(candidate)) out.push(candidate);
+      break;
+    }
+  }
+  return out;
+}
+
 export type BlockChangeKind = "none" | "growth" | "rewrite" | "other";
 
 export interface BlockChange {

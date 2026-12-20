@@ -24,6 +24,12 @@ export interface GraceOptions {
   observeRoot: Node;
   /** Subscribes to manual scroll input; returns an unsubscribe function. */
   onUserScroll: (fn: () => void) => () => void;
+  /**
+   * A number that changes whenever the content relevant to the attempt changes, read after each
+   * attempt. When given, "quiet" means this has stopped changing; without it, any DOM mutation
+   * counts, and a page with a clock or a live counter is never quiet.
+   */
+  contentVersion?: () => number;
   /** false = apply once and return (no waiting for late content). */
   grace?: boolean;
   /** The window lasts at least this long... */
@@ -69,7 +75,10 @@ export function restoreWithGrace(o: GraceOptions): Promise<GraceResult> {
     let finished = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
 
-    const observer = new MutationObserver(() => (lastMutation = performance.now()));
+    let version = o.contentVersion?.();
+    const observer = new MutationObserver(() => {
+      if (!o.contentVersion) lastMutation = performance.now();
+    });
     observer.observe(o.observeRoot, { childList: true, subtree: true, characterData: true });
 
     const finish = (cancelled: boolean) => {
@@ -98,6 +107,11 @@ export function restoreWithGrace(o: GraceOptions): Promise<GraceResult> {
         best = candidate;
       }
       const now = performance.now();
+      const seen = o.contentVersion?.();
+      if (seen !== version) {
+        version = seen;
+        lastMutation = now;
+      }
       const elapsed = now - start;
       const done = best?.loading
         ? elapsed >= loadMaxMs || now - lastMutation >= loadQuietMs

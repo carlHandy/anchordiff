@@ -9,6 +9,7 @@ import { totalChanges } from "./diff-engine";
 import { HtmlSurface } from "./html-anchor";
 import { detectReaderContainer, waitForSettle } from "./reader-detect";
 import { UserScrollWatcher } from "./scroller";
+import { waitForContentSettle } from "./settle";
 import type { Surface } from "./surface";
 import { showToast } from "./toast";
 
@@ -268,7 +269,7 @@ async function startSession(cause: SessionCause): Promise<void> {
   }
 
   // A client-side route change swaps content after the URL; let it land before reading the page.
-  if (cause !== "load") await waitForSettle(document.body, { quietMs: 400, maxMs: 2500 });
+  if (cause !== "load") await waitForContentSettle(document, { quietMs: 400, maxMs: 2500 });
   // Background tabs often defer rendering, and nobody has read anything there yet.
   await untilVisible();
   if (stale()) return;
@@ -357,7 +358,7 @@ async function startSession(cause: SessionCause): Promise<void> {
     s.settling = true;
     surface.diff(s.baseline, previous); // first reading: text the page rewrites on its own differs in the next one
     pushState();
-    await waitForSettle(document.body, {
+    await waitForContentSettle(document, {
       minMs: DIFF_SETTLE.minMs - waited,
       quietMs: DIFF_SETTLE.quietMs,
       maxMs: DIFF_SETTLE.maxMs - waited,

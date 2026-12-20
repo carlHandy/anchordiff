@@ -109,6 +109,8 @@ export interface DocDigest {
   dynamic?: boolean;
   /** Text was appended while the page was open (load-on-scroll), so the digest covers only what had loaded. */
   grows?: boolean;
+  /** Hashes among `paragraphs` that the page was seen rewriting on its own (a clock, a live counter). */
+  volatile?: string[];
 }
 
 /** A diff is either a real summary or an explicit reason there is none. */

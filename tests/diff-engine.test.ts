@@ -1,6 +1,14 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it } from "vitest";
-import { MAX_BLOCKS, buildDigest, classifyChange, diffDigests, extractBlocks, summarizeDigest } from "../src/content/diff-engine";
+import {
+  MAX_BLOCKS,
+  buildDigest,
+  classifyChange,
+  diffDigests,
+  extractBlocks,
+  summarizeDigest,
+  volatileSuccessors,
+} from "../src/content/diff-engine";
 import { findArticleContainer } from "../src/content/reader-detect";
 import type { DiffSummary, DocDigest } from "../src/shared/types";
 
@@ -336,5 +344,47 @@ describe("large documents", () => {
     const s = summaryOf(d, d);
     expect(s.confidence).toBe("medium");
     expect(s.notes).toContain(MAX_BLOCKS.toLocaleString("en"));
+  });
+});
+
+describe("volatileSuccessors", () => {
+  const digest = (paragraphs: string[], volatile?: string[]): DocDigest => ({
+    v: 1,
+    paragraphs,
+    headings: [],
+    code: [],
+    container: { kind: "article", sig: "article:article" },
+    ...(volatile && { volatile }),
+  });
+
+  it("is empty when nothing is known to rewrite itself", () => {
+    expect(volatileSuccessors(digest(["a", "b"]), ["a", "x"])).toEqual([]);
+  });
+
+  it("keeps a volatile paragraph that has not changed", () => {
+    expect(volatileSuccessors(digest(["a", "clock1", "b"], ["clock1"]), ["a", "clock1", "b"])).toEqual(["clock1"]);
+  });
+
+  it("finds the new text in the same slot", () => {
+    expect(volatileSuccessors(digest(["a", "clock1", "b"], ["clock1"]), ["a", "clock2", "b"])).toEqual(["clock2"]);
+  });
+
+  it("finds it at the start and the end of the document", () => {
+    expect(volatileSuccessors(digest(["clock1", "a", "b"], ["clock1"]), ["clock2", "a", "b"])).toEqual(["clock2"]);
+    expect(volatileSuccessors(digest(["a", "b", "clock1"], ["clock1"]), ["a", "b", "clock2"])).toEqual(["clock2"]);
+  });
+
+  it("finds adjacent volatile paragraphs through the nearest surviving neighbours", () => {
+    const base = digest(["a", "views1", "clock1", "b"], ["views1", "clock1"]);
+    expect(volatileSuccessors(base, ["a", "views2", "clock2", "b"])).toEqual(["views2", "clock2"]);
+  });
+
+  it("does not pick a paragraph that was already there", () => {
+    // The clock line is gone; what now follows "a" is old text, not its successor.
+    expect(volatileSuccessors(digest(["a", "clock1", "b"], ["clock1"]), ["a", "b"])).toEqual([]);
+  });
+
+  it("gives up when the surroundings are gone too", () => {
+    expect(volatileSuccessors(digest(["a", "clock1", "b"], ["clock1"]), ["x", "y", "z"])).toEqual([]);
   });
 });
