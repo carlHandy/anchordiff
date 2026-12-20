@@ -23,7 +23,7 @@ It also saves your settings: whether automatic restore is on, whether Incognito 
 
 ## Where the data is stored
 
-Everything is stored on your device, in the extension's own storage inside your Chrome profile. Nothing is synced to your Google account and nothing is sent to the developer or to anyone else.
+Everything is stored on your device, in the extension's own storage inside your Chrome or Firefox profile. Nothing is synced to your Google or Mozilla account and nothing is sent to the developer or to anyone else.
 
 ## Network requests
 
@@ -37,7 +37,7 @@ AnchorDiff uses no third-party services. Your data is not sold, shared or transf
 
 ## Incognito
 
-AnchorDiff does nothing in Incognito windows unless you both allow the extension in Incognito in Chrome and turn on "Save positions in Incognito windows" in its settings. If you do, positions saved there are kept after the Incognito window closes.
+AnchorDiff does nothing in Incognito windows (private windows in Firefox) unless you both allow the extension there in your browser's extension settings and turn on "Save positions in Incognito windows" ("private windows" in Firefox) in its settings. If you do, positions saved there are kept after the window closes.
 
 ## Retention and deletion
 
@@ -48,7 +48,7 @@ AnchorDiff does nothing in Incognito windows unless you both allow the extension
 
 ## Your controls
 
-- Site access is yours to grant and to take back, per site or for all sites, in Settings or in Chrome's extension settings.
+- Site access is yours to grant and to take back, per site or for all sites, in Settings or in your browser's extension settings.
 - The "Never run on" list stops AnchorDiff saving or restoring anything on the sites you name.
 - Automatic restore can be switched off.
 

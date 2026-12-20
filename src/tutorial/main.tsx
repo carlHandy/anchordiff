@@ -4,6 +4,7 @@ import { HtmlSurface } from "../content/html-anchor";
 import { UserScrollWatcher } from "../content/scroller";
 import { uuidv4 } from "../shared/text";
 import type { DiffOutcome, DocDigest, ReadingAnchor, RestoreResult } from "../shared/types";
+import { BROWSER_NAME, IS_FIREFOX, openPanel } from "../shared/browser";
 import { DiffCard } from "../sidepanel/components/DiffCard";
 import { RestoreBadge } from "../sidepanel/components/RestoreBadge";
 
@@ -283,8 +284,11 @@ function UseIt() {
       <h2>Use it on real pages</h2>
       <ol class="do">
         <li>
-          <strong>Pin the icon.</strong> Click the puzzle-piece button in Chrome’s toolbar, then the pin next to
-          AnchorDiff <img class="inline" src={ICON} alt="" />.
+          <strong>Pin the icon.</strong>{" "}
+          {IS_FIREFOX
+            ? "Click the puzzle-piece button in Firefox’s toolbar, then the gear next to AnchorDiff, and choose Pin to Toolbar"
+            : "Click the puzzle-piece button in Chrome’s toolbar, then the pin next to AnchorDiff"}{" "}
+          <img class="inline" src={ICON} alt="" />.
         </li>
         <li>
           <strong>Click the icon on a page you are reading.</strong> The side panel opens and AnchorDiff starts working
@@ -301,8 +305,8 @@ function UseIt() {
       <div class="card">
         <p class="title">Want it to happen without clicking?</p>
         <p class="muted">
-          In the side panel choose <em>Always run on this site</em> or <em>Run on all sites</em>. Chrome will ask you to
-          confirm. From then on, pages reopen at your saved position automatically, and scrolling yourself always
+          In the side panel choose <em>Always run on this site</em> or <em>Run on all sites</em>. {BROWSER_NAME} will ask you
+          to confirm. From then on, pages reopen at your saved position automatically, and scrolling yourself always
           cancels it. You can take the access back under Settings.
         </p>
       </div>
@@ -335,7 +339,7 @@ function UseIt() {
           onClick={async () => {
             try {
               if (windowId.current === undefined) throw new Error("no window");
-              await chrome.sidePanel.open({ windowId: windowId.current });
+              await openPanel(windowId.current);
               setOpened("ok");
             } catch {
               setOpened("failed");
@@ -344,8 +348,8 @@ function UseIt() {
         >
           Open the side panel now
         </button>
-        {opened === "ok" && <span class="hint">It is open on the right. It shows “Not active” here because this is a tutorial page, not a web page.</span>}
-        {opened === "failed" && <span class="hint">Chrome would not open it from here. Click the AnchorDiff toolbar icon instead.</span>}
+        {opened === "ok" && <span class="hint">It is open at the side of the window. It shows “Not active” here because this is a tutorial page, not a web page.</span>}
+        {opened === "failed" && <span class="hint">{BROWSER_NAME} would not open it from here. Click the AnchorDiff toolbar icon instead.</span>}
       </div>
     </>
   );
@@ -369,11 +373,19 @@ function Limits() {
             <td>The sentence you reached, with fallbacks to the section, then to rough scroll position</td>
             <td>Paragraphs added and removed, headings and code blocks changed</td>
           </tr>
-          <tr>
-            <td>Chrome’s built-in PDF viewer</td>
-            <td>A page number only, and only if you type it into the panel’s Page box</td>
-            <td>Never available</td>
-          </tr>
+          {IS_FIREFOX ? (
+            <tr>
+              <td>Firefox’s built-in PDF viewer</td>
+              <td>Not available: Firefox does not let extensions run there</td>
+              <td>Never available</td>
+            </tr>
+          ) : (
+            <tr>
+              <td>Chrome’s built-in PDF viewer</td>
+              <td>A page number only, and only if you type it into the panel’s Page box</td>
+              <td>Never available</td>
+            </tr>
+          )}
           <tr>
             <td>PDFs shown by a website’s own viewer (pdf.js)</td>
             <td>The page and the line you reached</td>
@@ -383,8 +395,9 @@ function Limits() {
       </table>
       <ul class="do">
         <li>
-          Chrome’s PDF viewer does not let extensions see where you are. Type your page number into the panel before
-          you leave; next time the PDF reopens at that page.
+          {IS_FIREFOX
+            ? "Firefox keeps extensions out of its own PDF viewer, so the panel shows “Not active” on PDFs opened there. Firefox itself reopens a PDF where you left it."
+            : "Chrome’s PDF viewer does not let extensions see where you are. Type your page number into the panel before you leave; next time the PDF reopens at that page."}
         </li>
         <li>
           The panel always names how it found your place. Anything marked <em>approximate</em> may be a little off.

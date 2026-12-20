@@ -1,10 +1,11 @@
+import { openPanel } from "../shared/browser";
 import type { CheckResponse, ContentRequest, LoadResponse } from "../shared/messages";
 import { isDenied, loadSettings } from "../shared/settings";
 import { createAnchorStore } from "../shared/storage";
 
 /**
- * MV3 service worker. It is started and killed at will, so nothing here lives
- * in memory: every handler reads what it needs from chrome.storage / IndexedDB
+ * MV3 background: a service worker in Chrome, an event page in Firefox. Either
+ * is started and killed at will, so nothing here lives in memory: every handler reads what it needs from chrome.storage / IndexedDB
  * and scheduling is done with chrome.alarms.
  */
 
@@ -83,9 +84,9 @@ chrome.permissions.onRemoved.addListener(() => void syncContentScripts());
 /* ----------------------------- toolbar icon ----------------------------- */
 
 async function onActionClicked(tab: chrome.tabs.Tab): Promise<void> {
-  // sidePanel.open() must be the first call in the gesture: nothing may be awaited before it.
+  // Opening the panel must be the first call in the gesture: nothing may be awaited before it.
   try {
-    await chrome.sidePanel.open({ windowId: tab.windowId });
+    await openPanel(tab.windowId);
   } catch (err) {
     console.warn("[AnchorDiff] could not open side panel", err);
   }
@@ -101,7 +102,7 @@ async function onActionClicked(tab: chrome.tabs.Tab): Promise<void> {
     });
     await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: [CONTENT_SCRIPT_FILE] });
   } catch {
-    // Pages extensions cannot run on (chrome://, the Web Store, ...). The side panel explains.
+    // Pages extensions cannot run on (chrome://, about:, the add-on stores, ...). The side panel explains.
   }
 }
 

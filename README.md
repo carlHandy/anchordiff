@@ -1,6 +1,6 @@
 # AnchorDiff
 
-A Manifest V3 Chrome extension that remembers where you stopped reading — as a quoted passage, not a pixel offset — on web pages, in-page reader views and PDFs, and reports what changed since you left when it can honestly tell.
+A Manifest V3 extension for Chrome and Firefox that remembers where you stopped reading — as a quoted passage, not a pixel offset — on web pages, in-page reader views and PDFs, and reports what changed since you left when it can honestly tell.
 
 [![Watch the 50-second AnchorDiff demo on YouTube](store-assets/video-thumbnail.jpg)](https://www.youtube.com/watch?v=8vHJu6MN-O0)
 
@@ -10,7 +10,9 @@ Local only: no backend, no accounts, no telemetry, no network requests except re
 
 ## Install
 
-No clone or build needed. Requires Chrome 116+.
+No clone or build needed.
+
+### Chrome (116+)
 
 1. Download `anchordiff-<version>.zip` from the [latest release](https://github.com/carlHandy/anchordiff/releases/latest).
 2. Unzip it into a folder you will keep; Chrome loads the extension from that folder each time it starts.
@@ -19,23 +21,35 @@ No clone or build needed. Requires Chrome 116+.
 
 To update, download the newer zip, replace the folder's contents and press the reload button on the AnchorDiff card in `chrome://extensions`.
 
+### Firefox (140+, desktop)
+
+Release builds of Firefox only install signed add-ons permanently, so the zip from a release is for trying it out:
+
+1. Download `anchordiff-<version>-firefox.zip` from the [latest release](https://github.com/carlHandy/anchordiff/releases/latest).
+2. Open `about:debugging#/runtime/this-firefox` and choose **Load Temporary Add-on…**.
+3. Select the zip. The add-on stays until Firefox is closed.
+
+In Firefox the panel is a sidebar, opened the same way: by clicking the toolbar icon.
+
 ## Build from source
 
 ```sh
 npm install
-npm run build        # bundles into dist/
+npm run build        # bundles into dist/ (Chrome) and dist-firefox/ (Firefox)
 ```
 
-Then load `dist/` with **Load unpacked** as above.
+Then load `dist/` with **Load unpacked** in Chrome, or `dist-firefox/manifest.json` with **Load Temporary Add-on…** in Firefox, as above.
+
+Both builds come from the same source. `manifest.json` is written for Chrome; `scripts/build.mjs` derives the Firefox manifest from it (event page instead of service worker, `sidebar_action` instead of `side_panel`, add-on ID and data-collection declaration), and `src/shared/browser.ts` picks the panel API at run time.
 
 | Command | What it does |
 | :-- | :-- |
-| `npm run build` / `npm run watch` | Bundle with esbuild into `dist/` |
+| `npm run build` / `npm run watch` | Bundle with esbuild into `dist/` and `dist-firefox/` |
 | `npm run lint` | `tsc --noEmit` (strict) |
 | `npm test` | Unit tests (vitest) |
 | `npm run check` | Lint, test and build |
 | `npm run icons` | Regenerate `icons/*.png` |
-| `npm run package` | Check, build and zip `dist/` for a release or the Chrome Web Store |
+| `npm run package` | Check, build and zip: `anchordiff-<version>.zip` (Chrome Web Store), `-firefox.zip` (addons.mozilla.org) and `-source.zip` (source for AMO review) |
 
 ## Using it
 
@@ -57,17 +71,18 @@ The side panel always shows which restore tier was used, and marks approximate o
 ## Limits worth knowing
 
 - Chrome's own Reading mode runs in a browser side panel that extensions cannot see. "Reader" here means reader views rendered inside the page's DOM; ones rendered in an iframe or closed shadow root are not detected.
-- The built-in PDF viewer exposes neither text nor scroll position, so the page number is only known if the URL carries it or you enter it.
+- Chrome's built-in PDF viewer exposes neither text nor scroll position, so the page number is only known if the URL carries it or you enter it.
+- Firefox does not let extensions run in its built-in PDF viewer at all, so `pdf_native` is Chrome-only; the panel shows "Not active" on PDFs opened there. PDFs shown by a website's own pdf.js viewer work in both browsers.
 - An edited paragraph counts as one added and one removed. Reordering is not counted.
 - Feeds and pages that keep rewriting themselves are reported as dynamic instead of being given a change count.
 
 ## Where things live
 
 ```
-src/shared/      types, docKey rules, text normalisation, storage (LRU), settings/denylist
+src/shared/      types, docKey rules, text normalisation, storage (LRU), settings/denylist, browser differences
 src/content/     entry point, HTML/reader capture + restore, diff engine, grace window, scroller
 src/pdf/         PDF fingerprint, pdf.js adapter, built-in viewer adapter
-src/background/  service worker: message routing, content-script registration, prune alarms
+src/background/  service worker (event page in Firefox): message routing, content-script registration, prune alarms
 src/sidepanel/   Preact UI
 src/tutorial/    First-run tutorial; its practice steps run the real capture/restore/diff code
 tests/           doc-key, quote-matcher, diff-engine, storage, grace window

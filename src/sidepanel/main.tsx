@@ -1,6 +1,7 @@
 import { render } from "preact";
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import { SURFACE_LABEL } from "../content/surface";
+import { BROWSER_NAME, IS_FIREFOX } from "../shared/browser";
 import type { PageState, PanelRequest } from "../shared/messages";
 import { DEFAULT_SETTINGS, type Settings, loadSettings, saveSettings } from "../shared/settings";
 import { ANCHOR_PREFIX, type StorageStats, createAnchorStore } from "../shared/storage";
@@ -87,7 +88,7 @@ function useSiteAccess() {
   return origins;
 }
 
-/** Asks Chrome for site access (this shows Chrome's own prompt), then starts on the current tab. */
+/** Asks the browser for site access (this shows its own prompt), then starts on the current tab. */
 async function grantAccess(pattern: string, tabId: number | undefined, after: () => Promise<void>) {
   // Must be the first call in the click handler: the permission prompt needs the user gesture.
   const granted = await chrome.permissions.request({ origins: [pattern] });
@@ -123,7 +124,11 @@ function PageView({ page, origins }: { page: ReturnType<typeof useActivePage>; o
             </button>
           </div>
         )}
-        <p class="muted small">Browser pages such as chrome:// and the Chrome Web Store are never accessible.</p>
+        <p class="muted small">
+          {IS_FIREFOX
+            ? "Browser pages such as about: pages, addons.mozilla.org and Firefox's built-in PDF viewer are never accessible."
+            : "Browser pages such as chrome:// and the Chrome Web Store are never accessible."}
+        </p>
       </section>
     );
   }
@@ -216,7 +221,7 @@ function PdfPageCard({ page, onSave }: { page?: number; onSave: (page: number) =
     <section class="card">
       <h2>Page</h2>
       <p class="muted small">
-        Chrome's built-in PDF viewer doesn't tell extensions which page you are on. Enter it here and AnchorDiff will
+        {BROWSER_NAME}'s built-in PDF viewer doesn't tell extensions which page you are on. Enter it here and AnchorDiff will
         jump back to it next time.
       </p>
       <form
@@ -356,11 +361,12 @@ function SettingsView({ origins, currentHost }: { origins: string[]; currentHost
             onChange={(e) => update({ allowIncognito: e.currentTarget.checked })}
           />
           <span>
-            Save positions in Incognito windows
+            Save positions in {IS_FIREFOX ? "private" : "Incognito"} windows
             <span class="muted small">
               {" "}
-              · off by default, because saved positions would outlive the Incognito session. Also requires “Allow in
-              Incognito” on Chrome's extension page.
+              {IS_FIREFOX
+                ? "· off by default, because saved positions would outlive the private session. Also requires “Run in Private Windows” on the extension's page in about:addons."
+                : "· off by default, because saved positions would outlive the Incognito session. Also requires “Allow in Incognito” on Chrome's extension page."}
             </span>
           </span>
         </label>

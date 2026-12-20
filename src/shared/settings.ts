@@ -11,6 +11,8 @@ export const DEFAULT_DENYLIST: readonly string[] = [
   "edge://",
   "about:",
   "chrome-extension://",
+  "moz-extension://",
+  "resource://",
   "devtools://",
   "view-source:",
 ];

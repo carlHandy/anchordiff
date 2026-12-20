@@ -1,8 +1,8 @@
 {
   "name": "anchordiff",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
-  "description": "Local-first Chrome extension that remembers reading anchors and summarises what changed since you left.",
+  "description": "Local-first Chrome and Firefox extension that remembers reading anchors and summarises what changed since you left.",
   "license": "MIT",
   "type": "module",
   "scripts": {
