@@ -23,13 +23,25 @@ To update, download the newer zip, replace the folder's contents and press the r
 
 ### Firefox (142+, desktop)
 
-Release builds of Firefox only install signed add-ons permanently, so the zip from a release is for trying it out:
+In Firefox the panel is a sidebar, opened the same way as in Chrome: by clicking the toolbar icon.
 
-1. Download `anchordiff-<version>-firefox.zip` from the [latest release](https://github.com/carlHandy/anchordiff/releases/latest).
-2. Open `about:debugging#/runtime/this-firefox` and choose **Load Temporary Add-on…**.
-3. Select the zip. The add-on stays until Firefox is closed.
+**Temporary install (any Firefox).** Lasts until Firefox is closed, then has to be loaded again.
 
-In Firefox the panel is a sidebar, opened the same way: by clicking the toolbar icon.
+1. Download `anchordiff-<version>-firefox.zip` from the [latest release](https://github.com/carlHandy/anchordiff/releases/latest). Do not unzip it.
+2. Open `about:debugging#/runtime/this-firefox`.
+3. Choose **Load Temporary Add-on…** and select the zip.
+
+The tutorial opens straight away. To keep the icon in view, click the puzzle-piece button in the toolbar, then the gear next to AnchorDiff, and choose **Pin to Toolbar**.
+
+To update, download the newer zip, remove the old entry in `about:debugging` and load the new one.
+
+**Permanent install.** Release and Beta builds of Firefox only keep add-ons signed by Mozilla, and the zip from a release is unsigned. It can be installed permanently in Firefox Developer Edition or Nightly (ESR also works):
+
+1. Open `about:config` and set `xpinstall.signatures.required` to `false`.
+2. Open `about:addons`, click the gear and choose **Install Add-on From File…**.
+3. Select `anchordiff-<version>-firefox.zip`.
+
+**Private windows.** Firefox keeps extensions out of private windows by default. To use AnchorDiff there, open `about:addons`, choose AnchorDiff, set **Run in Private Windows** to **Allow**, and then turn on **Save positions in private windows** in AnchorDiff's own Settings.
 
 ## Build from source
 
