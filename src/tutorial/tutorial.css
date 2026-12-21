@@ -67,3 +67,8 @@ kbd {
 table.facts { border-collapse: collapse; width: 100%; max-width: 68ch; margin: 0 0 14px; font-size: 14px; }
 table.facts th, table.facts td { text-align: left; vertical-align: top; padding: 7px 10px 7px 0; border-bottom: 1px solid var(--line); }
 table.facts th { white-space: nowrap; color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .05em; }
+
+/* Walkthrough video */
+figure.video { margin: 4px 0 16px; max-width: 68ch; }
+figure.video video { display: block; width: 100%; aspect-ratio: 16 / 9; border: 1px solid var(--line); border-radius: 10px; background: #15132b; }
+figure.video figcaption { margin-top: 6px; }
