@@ -185,7 +185,18 @@ function PageView({ page, origins }: { page: ReturnType<typeof useActivePage>; o
               Save position now
             </button>
           )}
+          {state.canPin && (
+            <button class="btn" type="button" onClick={() => void ask({ type: "pinSelection" })}>
+              Save selected text as position
+            </button>
+          )}
         </div>
+        {state.pinnedQuote && (
+          <p class="muted small">
+            Saved at the text you selected: “{state.pinnedQuote}” It stays there while you scroll; “Save position now”
+            goes back to following the page.
+          </p>
+        )}
         {state.lastCapturedAt && <p class="muted small">Position saved {timeAgo(state.lastCapturedAt)}.</p>}
       </section>
 

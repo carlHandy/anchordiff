@@ -1,5 +1,5 @@
 import { openPanel } from "../shared/panel";
-import type { CheckResponse, ContentRequest, LoadResponse } from "../shared/messages";
+import type { CheckResponse, ContentRequest, LoadResponse, PanelRequest } from "../shared/messages";
 import { isDenied, loadSettings } from "../shared/settings";
 import { createAnchorStore } from "../shared/storage";
 
@@ -14,6 +14,7 @@ const CONTENT_SCRIPT_FILE = "content.js";
 const TUTORIAL_PAGE = "tutorial/index.html";
 const ALARM_DAILY = "prune-daily";
 const ALARM_SOON = "prune-soon";
+const MENU_PIN = "anchordiff-pin";
 /** Digests above this are refused rather than stored (the extraction cap keeps real ones far below). */
 const MAX_DIGEST_BYTES = 2 * 1024 * 1024;
 
@@ -71,12 +72,14 @@ async function syncContentScripts(): Promise<void> {
 chrome.runtime.onInstalled.addListener((details) => {
   void ensureDailyAlarm();
   void syncContentScripts();
+  ensureContextMenu();
   // First install only (not updates): show the tutorial. It can be reopened from the side panel.
   if (details.reason === "install") void chrome.tabs.create({ url: chrome.runtime.getURL(TUTORIAL_PAGE) });
 });
 chrome.runtime.onStartup.addListener(() => {
   void ensureDailyAlarm();
   void syncContentScripts();
+  ensureContextMenu();
 });
 chrome.permissions.onAdded.addListener(() => void syncContentScripts());
 chrome.permissions.onRemoved.addListener(() => void syncContentScripts());
@@ -92,21 +95,61 @@ async function onActionClicked(tab: chrome.tabs.Tab): Promise<void> {
   }
   if (tab.id === undefined) return;
   try {
-    // activeTab covers this tab. The flag tells the content script it was invited into a page
-    // already in use, so it offers the saved position instead of jumping to it.
-    await chrome.scripting.executeScript({
-      target: { tabId: tab.id },
-      func: () => {
-        if (!globalThis.__anchordiffLoaded) globalThis.__anchordiffManual = true;
-      },
-    });
-    await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: [CONTENT_SCRIPT_FILE] });
+    await inject(tab.id);
   } catch {
     // Pages extensions cannot run on (chrome://, about:, the add-on stores, ...). The side panel explains.
   }
 }
 
+/**
+ * Starts the content script in a tab the user has just pointed at (activeTab covers it). The flag
+ * tells the script it was invited into a page already in use, so it offers the saved position
+ * instead of jumping to it.
+ */
+async function inject(tabId: number): Promise<void> {
+  await chrome.scripting.executeScript({
+    target: { tabId },
+    func: () => {
+      if (!globalThis.__anchordiffLoaded) globalThis.__anchordiffManual = true;
+    },
+  });
+  await chrome.scripting.executeScript({ target: { tabId }, files: [CONTENT_SCRIPT_FILE] });
+}
+
 chrome.action.onClicked.addListener((tab) => void onActionClicked(tab));
+
+/* ----------------------------- context menu ----------------------------- */
+
+/** "Save as reading position" on selected text. Menus persist, so this runs on install and startup only. */
+function ensureContextMenu(): void {
+  chrome.contextMenus.removeAll(() => {
+    chrome.contextMenus.create(
+      { id: MENU_PIN, title: "Save as reading position", contexts: ["selection"] },
+      () => void chrome.runtime.lastError,
+    );
+  });
+}
+
+async function pinSelectionIn(tabId: number): Promise<void> {
+  const request: PanelRequest = { type: "pinSelection" };
+  try {
+    await chrome.tabs.sendMessage(tabId, request, { frameId: 0 });
+    return;
+  } catch {
+    // No content script in this tab yet.
+  }
+  try {
+    // It queues the request until it has read the page.
+    await inject(tabId);
+    await chrome.tabs.sendMessage(tabId, request, { frameId: 0 });
+  } catch {
+    // A page extensions cannot run on.
+  }
+}
+
+chrome.contextMenus.onClicked.addListener((info, tab) => {
+  if (info.menuItemId === MENU_PIN && tab?.id !== undefined) void pinSelectionIn(tab.id);
+});
 
 /* ------------------------------ messaging ------------------------------ */
 

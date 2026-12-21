@@ -17,6 +17,11 @@ export interface Surface {
    * refreshing the diff baseline. Null means "do not save right now".
    */
   capture(keep?: ReadingAnchor["location"]): CaptureResult | null;
+  /**
+   * For surfaces that can read the selection: the position of the selected text, or null when
+   * nothing usable is selected.
+   */
+  pin?(): ReadingAnchor["location"] | null;
   restore(anchor: ReadingAnchor, opts: { grace: boolean }): Promise<RestoreResult>;
   diff(baseline: DocDigest | undefined, previous: ReadingAnchor | undefined): DiffOutcome;
   /**

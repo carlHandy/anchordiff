@@ -4,7 +4,7 @@
   "version": "0.3.2",
   "description": "Remembers where you stopped reading on pages and PDFs, and tells you honestly what changed since you left. Local only.",
   "minimum_chrome_version": "116",
-  "permissions": ["activeTab", "storage", "alarms", "sidePanel", "scripting"],
+  "permissions": ["activeTab", "storage", "alarms", "sidePanel", "scripting", "contextMenus"],
   "optional_host_permissions": ["*://*/*"],
   "background": {
     "service_worker": "service-worker.js",
