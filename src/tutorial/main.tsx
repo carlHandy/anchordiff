@@ -300,7 +300,6 @@ function PinVideo() {
         <source src="pin.webm" type="video/webm" />
         <track kind="captions" src="pin.vtt" srclang="en" label="English" default />
       </video>
-      <figcaption class="muted small">A 75-second walkthrough. It plays from the extension itself, not from a website.</figcaption>
     </figure>
   );
 }
