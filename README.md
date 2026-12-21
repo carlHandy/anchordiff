@@ -71,6 +71,8 @@ A hands-on tutorial opens after installation and can be reopened from **Tutorial
 
 Clicking the toolbar icon opens the side panel and activates AnchorDiff on that tab (`activeTab`; nothing else is granted). To have positions saved and restored without clicking, grant site access from the panel, for one site or all sites. Access can be removed again under Settings.
 
+By default the saved position is the text at the top of the window. To choose it yourself, select some text and pick **Save as reading position** from the right-click menu, or **Save selected text as position** in the side panel. The position then stays at that text for the rest of the visit, however far you scroll; **Save position now** goes back to following the page. This works on web pages, reader views and pdf.js viewers, not in Chrome's built-in PDF viewer.
+
 ## What each surface supports
 
 | Surface | Capture | Restore | Diff |

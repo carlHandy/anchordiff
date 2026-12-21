@@ -8,6 +8,7 @@ import {
   headingPathFor,
   makeQuote,
   matchHeadingPath,
+  selectionOffset,
 } from "../src/content/html-anchor";
 import { normalizeText } from "../src/shared/text";
 
@@ -174,5 +175,27 @@ describe("heading paths", () => {
   it("returns -1 when the heading is gone", () => {
     expect(matchHeadingPath(headings, ["Guide", "Removed"])).toBe(-1);
     expect(matchHeadingPath(headings, [])).toBe(-1);
+  });
+});
+
+describe("selectionOffset", () => {
+  const text = "Hello world, again";
+
+  it("skips the space a selection starts on or just after", () => {
+    // "Hello " before the selection normalizes to 5 characters, as does "Hello" before " world".
+    expect(selectionOffset(text, 5)).toBe(6);
+    expect(makeQuote(text, selectionOffset(text, 5))!.charOffset).toBe(0); // short text: the quote backs up to stay distinctive
+  });
+
+  it("leaves a mid-word offset alone and clamps past the end", () => {
+    expect(selectionOffset(text, 8)).toBe(8);
+    expect(selectionOffset(text, 99)).toBe(text.length);
+  });
+
+  it("makes the quote start at the first selected word", () => {
+    const stream = buildStream(PARAGRAPHS);
+    const before = "When the window is resized".length; // selection: " the same words sit..."
+    const q = makeQuote(stream.text, stream.starts[1]! + selectionOffset(PARAGRAPHS[1]!, before))!;
+    expect(q.exact.startsWith("the same words sit")).toBe(true);
   });
 });

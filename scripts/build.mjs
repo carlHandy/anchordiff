@@ -98,6 +98,7 @@ async function copyStatic({ dir, manifest }) {
   await cp("src/sidepanel/styles.css", `${dir}/sidepanel/styles.css`);
   await cp("src/tutorial/index.html", `${dir}/tutorial/index.html`);
   await cp("src/tutorial/tutorial.css", `${dir}/tutorial/tutorial.css`);
+  for (const file of ["pin.webm", "pin.vtt", "pin-poster.jpg"]) await cp(`src/tutorial/${file}`, `${dir}/tutorial/${file}`);
 }
 
 for (const browser of browsers) {

@@ -47,6 +47,11 @@ interface Session {
   restore?: RestoreResult;
   diff?: DiffOutcome;
   lastCapturedAt?: number;
+  /**
+   * The anchor saved from a text selection during this visit. While it is set the reader's choice
+   * stands: scrolling refreshes the content baseline but no longer moves the saved position.
+   */
+  pin?: ReadingAnchor;
 }
 
 const SCROLLEND_DEBOUNCE_MS = 250;
@@ -58,6 +63,8 @@ const SCROLL_FALLBACK_MS = 400;
 const DIFF_SETTLE = { minMs: 1500, quietMs: 500, maxMs: 3000 } as const;
 /** Positions this close to the top are not worth a scroll jump. */
 const TOP_THRESHOLD_PX = 48;
+/** How much of a pinned passage the side panel and the toast are given to show. */
+const PINNED_PREVIEW_CHARS = 120;
 
 const manual = globalThis.__anchordiffManual === true;
 const watcher = new UserScrollWatcher();
@@ -72,6 +79,9 @@ let firstSession = true;
 let lastHref = location.href;
 let lastCanonical: string | null = null;
 let scrollTimer: ReturnType<typeof setTimeout> | undefined;
+/** A request to save the selection arrived before the page was ready for it. */
+let pendingPin = false;
+let hasSelection = false;
 
 /* ------------------------------ messaging ------------------------------ */
 
@@ -114,15 +124,20 @@ function currentState(): PageState {
   state.restoring = s.restoring;
   if (s.restore) state.restore = s.restore;
   if (s.diff) state.diff = s.diff;
-  if (s.previous) {
-    state.canRestore = true;
-    state.savedAt = s.previous.capturedAt;
-  }
+  if (s.previous) state.savedAt = s.previous.capturedAt;
+  if (s.pin ?? s.previous) state.canRestore = true;
   if (s.lastCapturedAt) state.lastCapturedAt = s.lastCapturedAt;
+  if (s.ready && s.surface.pin && hasSelection) state.canPin = true;
+  const pinned = s.pin?.location.quote?.exact;
+  if (pinned) state.pinnedQuote = preview(pinned);
   if (s.surface instanceof NativePdfSurface) {
     state.pdfPage = s.surface.manualPage ?? pageFromHash(location.hash) ?? s.previous?.location.pageNumber;
   }
   return state;
+}
+
+function preview(quote: string): string {
+  return quote.length > PINNED_PREVIEW_CHARS ? `${quote.slice(0, PINNED_PREVIEW_CHARS)}…` : quote;
 }
 
 function pushState(): void {
@@ -131,22 +146,24 @@ function pushState(): void {
 
 /* ------------------------------- capture ------------------------------- */
 
-function capture(): void {
+/** Saves the current position, or `pin` when the reader has just chosen one. Returns what was saved. */
+function capture(pin?: ReadingAnchor["location"]): ReadingAnchor | undefined {
   const s = session;
-  if (!alive || !s || !s.ready || s.restoring) return;
+  if (!alive || !s || !s.ready || s.restoring) return undefined;
   if (location.href !== lastHref) {
     onMaybeNavigated(); // the DOM may already belong to another document
-    if (session !== s) return;
+    if (session !== s) return undefined;
   }
-  // Until the reader moves, the restored position stands; only the content baseline is refreshed.
-  const keep = !s.userMoved && s.previous ? s.previous.location : undefined;
+  // A pinned position stands for the rest of the visit, and a restored one until the reader
+  // moves; in both cases only the content baseline is refreshed.
+  const keep = pin ?? s.pin?.location ?? (!s.userMoved && s.previous ? s.previous.location : undefined);
   let result;
   try {
     result = s.surface.capture(keep);
   } catch {
-    return;
+    return undefined;
   }
-  if (!result) return;
+  if (!result) return undefined;
 
   const anchor: ReadingAnchor = {
     schemaVersion: 1,
@@ -164,7 +181,46 @@ function capture(): void {
   if (result.pageCount) anchor.identity.pageCount = result.pageCount;
 
   s.lastCapturedAt = anchor.capturedAt;
+  if (s.pin) s.pin = anchor;
   void send({ type: "saveAnchor", anchor, digest: result.digest });
+  return anchor;
+}
+
+/** Makes the selected text the saved position. */
+function pinSelection(): void {
+  const s = session;
+  if (!s || !s.ready) {
+    // Asked for from the context menu on a page this script has only just been injected into.
+    if (alive && (s || status === "starting")) pendingPin = true;
+    else showToast("AnchorDiff is not running on this page");
+    return;
+  }
+  if (s.restoring) return void showToast("Still restoring the position", "Try again in a moment.");
+  if (!s.surface.pin) return void showToast("Selected text can't be saved in this viewer");
+
+  let location: ReadingAnchor["location"] | null = null;
+  try {
+    location = s.surface.pin();
+  } catch {
+    // an unusual selection (inside a shadow root, a detached node): treated as none
+  }
+  if (!location) return void showToast("Nothing to save", "Select some text in the document first.");
+
+  const anchor = capture(location);
+  if (session !== s) return;
+  if (!anchor) return void showToast("Could not save the position on this page");
+  s.pin = anchor;
+  s.userMoved = true;
+  const quote = location.quote?.exact;
+  showToast("Position saved at the selected text", quote ? `“${preview(quote)}”` : undefined);
+  pushState();
+}
+
+/** A waiting request to save the selection cannot be served: this page will not get a session. */
+function dropPendingPin(): void {
+  if (!pendingPin) return;
+  pendingPin = false;
+  showToast("AnchorDiff is not running on this page");
 }
 
 function onScrollSettled(target: EventTarget | null): void {
@@ -258,6 +314,7 @@ async function startSession(cause: SessionCause): Promise<void> {
     status = "disabled";
     disabledReason = check?.reason ?? "error";
     pushState();
+    dropPendingPin();
     return;
   }
 
@@ -265,6 +322,7 @@ async function startSession(cause: SessionCause): Promise<void> {
   if (!nativePdf && !/^(text\/html|application\/xhtml\+xml)$/.test(document.contentType)) {
     status = "unsupported";
     pushState();
+    dropPendingPin();
     return;
   }
 
@@ -304,6 +362,7 @@ async function startSession(cause: SessionCause): Promise<void> {
     surface.dispose();
     status = "unsupported";
     pushState();
+    dropPendingPin();
     return;
   }
 
@@ -374,6 +433,11 @@ async function startSession(cause: SessionCause): Promise<void> {
   }
   pushState();
 
+  if (pendingPin) {
+    pendingPin = false;
+    pinSelection();
+  }
+
   // First visit: record a baseline once the page has had a moment to finish rendering.
   if (!previous) setTimeout(() => session === s && capture(), 2000);
 }
@@ -403,8 +467,10 @@ function checkSurfaceChange(): void {
 
 async function restoreNow(): Promise<void> {
   const s = session;
-  if (!s || !s.previous || s.restoring) return;
-  await runRestore(s, s.previous, false);
+  // A position pinned during this visit is the saved position now, not the one from the last visit.
+  const target = s?.pin ?? s?.previous;
+  if (!s || !target || s.restoring) return;
+  await runRestore(s, target, false);
   if (session !== s) return;
   s.userMoved = true; // an explicit restore is a deliberate move; save where it landed
   if (s.restore) showToast(s.restore.badgeText);
@@ -423,6 +489,24 @@ function wire(): void {
     { signal },
   );
   window.addEventListener("pagehide", () => capture(), { signal });
+
+  // The side panel offers to save the selection only while there is one.
+  let selectionTimer: ReturnType<typeof setTimeout> | undefined;
+  document.addEventListener(
+    "selectionchange",
+    () => {
+      clearTimeout(selectionTimer);
+      selectionTimer = setTimeout(() => {
+        const selection = document.getSelection();
+        const now = !!selection && !selection.isCollapsed && selection.rangeCount > 0;
+        if (now === hasSelection) return;
+        hasSelection = now;
+        if (session?.ready) pushState();
+      }, 200);
+    },
+    { signal },
+  );
+  signal.addEventListener("abort", () => clearTimeout(selectionTimer));
 
   // Never snapshot on raw scroll: capture when scrolling ends. Without scrollend support, a
   // scroll event only (re)arms a timer.
@@ -469,8 +553,15 @@ function wire(): void {
         sendResponse(currentState());
         return false;
       case "captureNow":
-        if (session?.ready) session.userMoved = true;
+        if (session?.ready) {
+          session.userMoved = true;
+          session.pin = undefined; // an explicit save of the scroll position replaces a pinned one
+        }
         capture();
+        sendResponse(currentState());
+        return false;
+      case "pinSelection":
+        pinSelection();
         sendResponse(currentState());
         return false;
       case "setPdfPage":

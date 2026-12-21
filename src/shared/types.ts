@@ -63,6 +63,11 @@ export interface ReadingAnchor {
      * section rather than at its heading.
      */
     sectionRatio?: number;
+    /**
+     * Extension to the spec'd shape: the reader chose this position by selecting text, so it was
+     * not derived from where the page was scrolled to.
+     */
+    pinned?: boolean;
   };
 
   diffMeta?: {

@@ -185,6 +185,17 @@ export function findQuote(text: string, q: QuoteAnchor): QuoteMatch | null {
   return best;
 }
 
+/**
+ * Offset in a block's normalized text of the first selected word, given how many normalized
+ * characters come before the selection. Normalizing drops a trailing space, and a selection may
+ * begin with one: either way the offset would sit on the space, which belongs to the word before.
+ */
+export function selectionOffset(blockText: string, before: number): number {
+  let offset = clamp(before, 0, blockText.length);
+  while (blockText[offset] === " ") offset++;
+  return offset;
+}
+
 export interface HeadingRef {
   text: string;
   level: number;
@@ -592,14 +603,24 @@ export class HtmlSurface implements Surface {
       }
       offsetInBlock = clamp(offsetInBlock, 0, Math.max(0, block.text.length - 1));
     }
-    const quote = makeQuote(m.stream.text, m.stream.starts[focal.index]! + offsetInBlock);
+    this.describe(m, location, focal.index, offsetInBlock, top);
+    return location;
+  }
+
+  /**
+   * Fills in what identifies a point in the text: the quote starting `offsetInBlock` characters into
+   * block `index`, and the section around it. `y` is the client-space height the point is measured from.
+   */
+  private describe(m: Model, location: ReadingAnchor["location"], index: number, offsetInBlock: number, y: number): void {
+    const block = m.blocks[index]!;
+    const quote = makeQuote(m.stream.text, m.stream.starts[index]! + offsetInBlock);
     if (quote) location.quote = quote;
 
-    // Section context: nearest heading at or before the focal block.
+    // Section context: nearest heading at or before the block.
     let h = -1;
     for (let lo = 0, hi = m.headingIdx.length - 1; lo <= hi; ) {
       const mid = (lo + hi) >> 1;
-      if (m.headingIdx[mid]! <= focal.index) {
+      if (m.headingIdx[mid]! <= index) {
         h = mid;
         lo = mid + 1;
       } else {
@@ -613,14 +634,63 @@ export class HtmlSurface implements Surface {
       headingEl = refs[h]!.el;
       const extent = this.sectionExtent(m, h);
       if (extent && extent.bottom > extent.top) {
-        location.sectionRatio = clamp01((top - extent.top) / (extent.bottom - extent.top));
+        location.sectionRatio = clamp01((y - extent.top) / (extent.bottom - extent.top));
       }
     }
 
     const id = block.el.id || headingEl?.id;
     if (id) location.elementId = id;
     location.cssSelectorHint = cssHint(block.el, m.container.el);
-    return location;
+  }
+
+  /**
+   * The position of the text the reader has selected, or null when nothing in the article is
+   * selected. The quote starts at the first selected word, so that is where a restore lands.
+   */
+  pin(): ReadingAnchor["location"] | null {
+    const selection = this.doc.getSelection();
+    if (!selection || selection.isCollapsed || !selection.rangeCount) return null;
+    const range = selection.getRangeAt(0);
+    if (!normalizeText(range.toString())) return null;
+
+    const m = this.getModel();
+    const startNode = range.startContainer;
+    let index = this.blockIndexOf(m, startNode instanceof Element ? startNode : startNode.parentElement);
+    let offsetInBlock = 0;
+    let y: number | undefined;
+    if (index >= 0) {
+      const block = m.blocks[index]!;
+      const before = this.doc.createRange();
+      before.setStart(block.el, 0);
+      before.setEnd(startNode, range.startOffset);
+      offsetInBlock = selectionOffset(block.text, normalizeText(before.toString()).length);
+      // Selected from the end of one block into the next: the first selected word is in the next one.
+      if (offsetInBlock >= block.text.length && index + 1 < m.blocks.length && range.intersectsNode(m.blocks[index + 1]!.el)) {
+        index++;
+        offsetInBlock = 0;
+      } else {
+        y = Array.from(range.getClientRects()).find((r) => r.width > 0 || r.height > 0)?.top;
+      }
+    } else {
+      // The selection starts outside the text (in a gap, a caption, the page chrome) and runs into it.
+      index = m.blocks.findIndex((b) => range.intersectsNode(b.el));
+      if (index < 0) return null;
+    }
+    y ??= rectOf(m.blocks[index]!.el)?.top;
+    if (y === undefined) return null;
+
+    const s = m.scroller;
+    const max = s.max();
+    // Where a restore will scroll to: the fallback tiers should land there too.
+    const target = scrollTopFor(s, y, topInset(s) + RESTORE_PAD_PX);
+    const location: ReadingAnchor["location"] = {
+      viewportRatio: max > 0 ? clamp01(target / max) : 0,
+      scrollTopPx: Math.round(target),
+      zoom: window.devicePixelRatio,
+      pinned: true,
+    };
+    this.describe(m, location, index, offsetInBlock, y);
+    return location.quote ? location : null;
   }
 
   /** Client-space top/bottom of the section opened by heading number `h` (index into headingIdx). */
@@ -783,7 +853,9 @@ export class HtmlSurface implements Surface {
         return {
           restored: true,
           tier: attempt.tier,
-          badgeText: `Restored via ${attempt.approx ? "approximate quote match" : "quote match"} (${label})`,
+          badgeText: anchor.location.pinned
+            ? `Restored to the text you selected${attempt.approx ? ", approximately" : ""} (${label})`
+            : `Restored via ${attempt.approx ? "approximate quote match" : "quote match"} (${label})`,
         };
       case "heading_section_ratio":
         return { restored: true, tier: attempt.tier, badgeText: `Restored via heading section (${label}), approximate` };

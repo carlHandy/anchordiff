@@ -1,9 +1,9 @@
 import { type Attempt, restoreWithGrace } from "../content/grace";
-import { buildStream, findQuote, makeQuote } from "../content/html-anchor";
+import { buildStream, findQuote, makeQuote, selectionOffset } from "../content/html-anchor";
 import { type Scroller, type UserScrollWatcher, findScroller, scrollTopFor } from "../content/scroller";
 import type { CaptureResult, Surface } from "../content/surface";
 import { clamp01, normalizeText } from "../shared/text";
-import type { DiffOutcome, ReadingAnchor, RestoreResult } from "../shared/types";
+import type { DiffOutcome, QuoteAnchor, ReadingAnchor, RestoreResult } from "../shared/types";
 
 /**
  * Support for pages that embed Mozilla's pdf.js viewer. Works purely from the
@@ -47,6 +47,20 @@ function readPageText(page: Element): PageText | null {
   }
   if (!spans.length) return null;
   return { spans, ...buildStream(texts) };
+}
+
+/** Quote starting `within` characters into span `i`, with that span's box on the page. */
+function quoteAt(text: PageText, i: number, within: number, pr: DOMRect): QuoteAnchor | null {
+  const quote = makeQuote(text.text, text.starts[i]! + within);
+  if (!quote) return null;
+  const sr = text.spans[i]!.getBoundingClientRect();
+  quote.bboxRatio = {
+    x: clamp01((sr.left - pr.left) / pr.width),
+    y: clamp01((sr.top - pr.top) / pr.height),
+    w: clamp01(sr.width / pr.width),
+    h: clamp01(sr.height / pr.height),
+  };
+  return quote;
 }
 
 export class PdfJsSurface implements Surface {
@@ -112,22 +126,64 @@ export class PdfJsSurface implements Surface {
     const text = readPageText(page);
     const first = text?.spans.findIndex((span) => span.getBoundingClientRect().bottom > top + 1) ?? -1;
     if (text && first >= 0 && pr.width > 0 && pr.height > 0) {
-      const quote = makeQuote(text.text, text.starts[first]!);
-      const sr = text.spans[first]!.getBoundingClientRect();
-      if (quote) {
-        quote.bboxRatio = {
-          x: clamp01((sr.left - pr.left) / pr.width),
-          y: clamp01((sr.top - pr.top) / pr.height),
-          w: clamp01(sr.width / pr.width),
-          h: clamp01(sr.height / pr.height),
-        };
-        location.quote = quote;
-      }
+      const quote = quoteAt(text, first, 0, pr);
+      if (quote) location.quote = quote;
     } else if (pr.height > 0) {
       // No text layer (scanned or not yet rendered): keep the position on the page as a bare box.
       location.quote = { exact: "", bboxRatio: { x: 0, y: clamp01((top - pr.top) / pr.height), w: 1, h: 0 } };
     }
     return { location, diffMeta, pageCount: pages.length };
+  }
+
+  /** The position of the selected text-layer text, or null when none is selected. */
+  pin(): ReadingAnchor["location"] | null {
+    const selection = this.doc.getSelection();
+    if (!selection || selection.isCollapsed || !selection.rangeCount) return null;
+    const range = selection.getRangeAt(0);
+    if (!normalizeText(range.toString())) return null;
+
+    const node = range.startContainer;
+    const startEl = node instanceof Element ? node : node.parentElement;
+    const page = startEl?.closest(PAGE_SELECTOR) ?? this.pages().find((p) => range.intersectsNode(p));
+    const pr = page?.getBoundingClientRect();
+    const text = page ? readPageText(page) : null;
+    if (!page || !pr || !text || pr.width <= 0 || pr.height <= 0) return null;
+
+    let i = text.spans.findIndex((span) => span.contains(node));
+    let within = 0;
+    if (i >= 0) {
+      const span = text.spans[i]!;
+      const spanText = normalizeText(span.textContent ?? "");
+      const before = this.doc.createRange();
+      before.setStart(span, 0);
+      before.setEnd(node, range.startOffset);
+      within = selectionOffset(spanText, normalizeText(before.toString()).length);
+      // Selected from the end of one span: the first selected word is in the next.
+      if (within >= spanText.length && i + 1 < text.spans.length) {
+        i++;
+        within = 0;
+      }
+    } else {
+      // The selection starts between spans (pdf.js anchors some selections on the layer itself).
+      i = text.spans.findIndex((span) => range.intersectsNode(span));
+      if (i < 0) return null;
+    }
+    const quote = quoteAt(text, i, within, pr);
+    if (!quote) return null;
+
+    const s = this.scroller();
+    const max = s.max();
+    const target = scrollTopFor(s, text.spans[i]!.getBoundingClientRect().top, 12);
+    const location: ReadingAnchor["location"] = {
+      viewportRatio: max > 0 ? clamp01(target / max) : 0,
+      scrollTopPx: Math.round(target),
+      zoom: window.devicePixelRatio,
+      quote,
+      pinned: true,
+    };
+    const pageNumber = Number(page.getAttribute("data-page-number"));
+    if (pageNumber) location.pageNumber = pageNumber;
+    return location;
   }
 
   private attempt(anchor: ReadingAnchor): Attempt | null {

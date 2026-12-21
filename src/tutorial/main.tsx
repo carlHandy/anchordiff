@@ -127,11 +127,20 @@ interface Outcome {
   quote?: string;
 }
 
-function Practice({ mode, onDone }: { mode: "restore" | "diff"; onDone: () => void }) {
+type PracticeMode = "restore" | "pin" | "diff";
+
+const LEAVE_LABEL: Record<PracticeMode, string> = {
+  restore: "Leave and come back",
+  pin: "Save the selected text, then leave and come back",
+  diff: "Leave, and edit the page while I’m away",
+};
+
+function Practice({ mode, onDone }: { mode: PracticeMode; onDone: () => void }) {
   const viewport = useRef<HTMLDivElement>(null);
   const article = useRef<HTMLElement>(null);
   const watcher = useRef<UserScrollWatcher | undefined>(undefined);
   const [scrolled, setScrolled] = useState(false);
+  const [selected, setSelected] = useState(false);
   const [away, setAway] = useState(false);
   const [narrow, setNarrow] = useState(false);
   const [outcome, setOutcome] = useState<Outcome | null>(null);
@@ -142,6 +151,20 @@ function Practice({ mode, onDone }: { mode: "restore" | "diff"; onDone: () => vo
     if (article.current) buildArticle(article.current);
     return () => watcher.current?.dispose();
   }, []);
+
+  // The pin step needs some of the sample article selected.
+  useEffect(() => {
+    if (mode !== "pin") return;
+    const onChange = () => {
+      const selection = document.getSelection();
+      const art = article.current;
+      setSelected(
+        !!selection && !!art && !selection.isCollapsed && selection.rangeCount > 0 && selection.getRangeAt(0).intersectsNode(art),
+      );
+    };
+    document.addEventListener("selectionchange", onChange);
+    return () => document.removeEventListener("selectionchange", onChange);
+  }, [mode]);
 
   const run = useCallback(async () => {
     const view = viewport.current;
@@ -157,10 +180,13 @@ function Practice({ mode, onDone }: { mode: "restore" | "diff"; onDone: () => vo
     }
 
     // 1. Leaving: exactly what the extension records when a tab is hidden or closed.
+    // In the pin step the position is the selected text, as with "Save as reading position".
     const leaving = new HtmlSurface("html", watcher.current);
-    const captured = leaving.capture();
+    const pinned = mode === "pin" ? leaving.pin() : undefined;
+    const captured = pinned === null ? null : leaving.capture(pinned);
     leaving.dispose();
     if (!captured) return;
+    document.getSelection()?.removeAllRanges();
     const anchor: ReadingAnchor = {
       schemaVersion: 1,
       anchorId: uuidv4(),
@@ -226,11 +252,23 @@ function Practice({ mode, onDone }: { mode: "restore" | "diff"; onDone: () => vo
       </div>
 
       <div class="actions">
-        <button class="btn primary big" type="button" disabled={!scrolled || away} onClick={() => void run()}>
-          {mode === "diff" ? "Leave, and edit the page while I’m away" : "Leave and come back"}
+        <button
+          class="btn primary big"
+          type="button"
+          disabled={(mode === "pin" ? !selected : !scrolled) || away}
+          // Pressing a button must not clear the selection it is about to save.
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => void run()}
+        >
+          {LEAVE_LABEL[mode]}
         </button>
-        {!scrolled && <span class="hint">Scroll the sample article first, to any paragraph you like.</span>}
-        {scrolled && outcome && <span class="hint">Scroll somewhere else and try again as often as you like.</span>}
+        {mode === "pin" && !selected && (
+          <span class="hint">
+            {outcome ? "Select something else and try again as often as you like." : "Select a few words in the sample article first."}
+          </span>
+        )}
+        {mode !== "pin" && !scrolled && <span class="hint">Scroll the sample article first, to any paragraph you like.</span>}
+        {mode !== "pin" && scrolled && outcome && <span class="hint">Scroll somewhere else and try again as often as you like.</span>}
       </div>
 
       {outcome && (
@@ -240,7 +278,8 @@ function Practice({ mode, onDone }: { mode: "restore" | "diff"; onDone: () => vo
           </div>
           {outcome.quote && (
             <p class="muted small">
-              It looked for the words you were reading: “{outcome.quote.slice(0, 90)}
+              {mode === "pin" ? "It looked for the words you selected" : "It looked for the words you were reading"}: “
+              {outcome.quote.slice(0, 90)}
               {outcome.quote.length > 90 ? "…" : ""}”
             </p>
           )}
@@ -253,7 +292,28 @@ function Practice({ mode, onDone }: { mode: "restore" | "diff"; onDone: () => vo
 
 /* --------------------------------- steps --------------------------------- */
 
-const STEPS = ["Welcome", "Find your place", "See what changed", "Use it on real pages", "PDFs and limits", "Your data"] as const;
+/** The walkthrough video ships inside the extension, so watching it makes no network request. */
+function PinVideo() {
+  return (
+    <figure class="video">
+      <video controls preload="metadata" poster="pin-poster.jpg" aria-label="Video: choosing your own reading position">
+        <source src="pin.webm" type="video/webm" />
+        <track kind="captions" src="pin.vtt" srclang="en" label="English" default />
+      </video>
+      <figcaption class="muted small">A 75-second walkthrough. It plays from the extension itself, not from a website.</figcaption>
+    </figure>
+  );
+}
+
+const STEPS = [
+  "Welcome",
+  "Find your place",
+  "Choose the spot",
+  "See what changed",
+  "Use it on real pages",
+  "PDFs and limits",
+  "Your data",
+] as const;
 
 function Welcome() {
   return (
@@ -266,7 +326,9 @@ function Welcome() {
       <p>
         It also tells you what changed on the page since you left, and it says so plainly when it cannot know.
       </p>
-      <p>This tutorial takes about two minutes. Two of the steps are hands-on, using a sample article on this page.</p>
+      <p>
+        This tutorial takes about three minutes. Three of the steps are hands-on, using a sample article on this page.
+      </p>
     </>
   );
 }
@@ -297,6 +359,10 @@ function UseIt() {
         </li>
         <li>
           <strong>Read as usual.</strong> Your place is saved when you stop scrolling and when you leave the tab.
+        </li>
+        <li>
+          <strong>Or choose the spot yourself.</strong> Select some text, right-click it and choose{" "}
+          <em>Save as reading position</em>. Your place stays at those words however far you scroll afterwards.
         </li>
         <li>
           <strong>Come back later.</strong> Open the page again and click the icon. The panel offers{" "}
@@ -371,7 +437,7 @@ function Limits() {
         <tbody>
           <tr>
             <td>Web pages and in-page reader views</td>
-            <td>The sentence you reached, with fallbacks to the section, then to rough scroll position</td>
+            <td>The sentence you reached or the text you selected, with fallbacks to the section, then to rough scroll position</td>
             <td>Paragraphs added and removed, headings and code blocks changed</td>
           </tr>
           {IS_FIREFOX ? (
@@ -389,7 +455,7 @@ function Limits() {
           )}
           <tr>
             <td>PDFs shown by a website’s own viewer (pdf.js)</td>
-            <td>The page and the line you reached</td>
+            <td>The page and the line you reached, or the text you selected</td>
             <td>Not available</td>
           </tr>
         </tbody>
@@ -447,7 +513,8 @@ function App() {
   const [done, setDone] = useState<Set<number>>(new Set());
   const markDone = useCallback((i: number) => setDone((prev) => new Set(prev).add(i)), []);
   const practiceRestoreDone = useCallback(() => markDone(1), [markDone]);
-  const practiceDiffDone = useCallback(() => markDone(2), [markDone]);
+  const practicePinDone = useCallback(() => markDone(2), [markDone]);
+  const practiceDiffDone = useCallback(() => markDone(3), [markDone]);
 
   const go = (i: number) => {
     markDone(step);
@@ -502,6 +569,27 @@ function App() {
         )}
         {step === 2 && (
           <>
+            <h2>Try it: choose the exact spot yourself</h2>
+            <p>
+              AnchorDiff assumes you stopped at the top of the window. Often that is close enough. When it is not,
+              select the words you want to come back to and save them as your position. On real pages that is{" "}
+              <em>Save as reading position</em> in the right-click menu, or <em>Save selected text as position</em> in
+              the side panel.
+            </p>
+            <PinVideo />
+            <p>
+              Now try it. Select a few words anywhere in the sample article, scroll away from them if you like, then
+              press the button.
+            </p>
+            <Practice key="pin" mode="pin" onDone={practicePinDone} />
+            <p class="muted">
+              A position you choose stays where you put it for the rest of that visit, however far you scroll. In the
+              side panel, <em>Save position now</em> goes back to following the page.
+            </p>
+          </>
+        )}
+        {step === 3 && (
+          <>
             <h2>Try it: see what changed while you were away</h2>
             <p>
               Scroll the article again and press the button. This time the page is edited before you return: one
@@ -511,9 +599,9 @@ function App() {
             <Practice key="diff" mode="diff" onDone={practiceDiffDone} />
           </>
         )}
-        {step === 3 && <UseIt />}
-        {step === 4 && <Limits />}
-        {step === 5 && <YourData />}
+        {step === 4 && <UseIt />}
+        {step === 5 && <Limits />}
+        {step === 6 && <YourData />}
       </section>
 
       <div class="nav">

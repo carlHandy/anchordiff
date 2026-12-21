@@ -26,6 +26,8 @@ export type PanelRequest =
   | { type: "getState" }
   | { type: "restoreNow" }
   | { type: "captureNow" }
+  /** Save the selected text as the position. Also sent by the service worker, from the context menu. */
+  | { type: "pinSelection" }
   | { type: "setPdfPage"; page: number };
 
 export interface PageState {
@@ -45,5 +47,9 @@ export interface PageState {
   savedAt?: number;
   diff?: DiffOutcome;
   lastCapturedAt?: number;
+  /** Text is selected on the page and this surface can save it as the position. */
+  canPin?: boolean;
+  /** Start of the passage the reader pinned during this visit; scrolling no longer moves the saved position. */
+  pinnedQuote?: string;
   pdfPage?: number;
 }

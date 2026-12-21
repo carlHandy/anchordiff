@@ -1,0 +1,79 @@
+WEBVTT
+
+00:00:00.350 --> 00:00:02.860
+AnchorDiff remembers where you stopped reading. Well.
+
+00:00:02.880 --> 00:00:06.040
+It remembers the top of your window, and assumes that's where you stopped.
+
+00:00:06.060 --> 00:00:08.120
+Which is a fair guess.
+
+00:00:08.140 --> 00:00:12.100
+Unless you read like I do, with the good part somewhere in the middle of the screen.
+
+00:00:12.120 --> 00:00:16.440
+Then it brings you back a few paragraphs early. Close. Not right.
+
+00:00:16.460 --> 00:00:18.240
+A few of you asked for the obvious fix.
+
+00:00:18.260 --> 00:00:20.140
+Just let me point at the sentence.
+
+00:00:20.160 --> 00:00:20.920
+So now you can.
+
+00:00:20.940 --> 00:00:24.000
+Select the words you want to come back to. Right-click.
+
+00:00:24.020 --> 00:00:26.920
+Save as reading position. That's it.
+
+00:00:26.940 --> 00:00:28.367
+That's the whole feature.
+
+00:00:28.387 --> 00:00:31.660
+And if the side panel is open, there's a button for it there too.
+
+00:00:31.680 --> 00:00:33.100
+Here's the part that matters to me.
+
+00:00:33.120 --> 00:00:35.560
+Once you pick a spot, it stays picked.
+
+00:00:35.580 --> 00:00:38.380
+Scroll to the bottom, skim the comments, wander off.
+
+00:00:38.400 --> 00:00:39.700
+Your place doesn't move.
+
+00:00:39.720 --> 00:00:40.660
+Change your mind?
+
+00:00:40.680 --> 00:00:44.220
+Hit Save position now, and it goes back to following the page.
+
+00:00:44.240 --> 00:00:48.540
+When you come back, it finds those exact words, scrolls to them, and highlights them.
+
+00:00:48.560 --> 00:00:52.340
+Even if the window is a different size, or somebody added three paragraphs above.
+
+00:00:52.360 --> 00:00:53.840
+Now the honest bit.
+
+00:00:53.860 --> 00:00:57.860
+This works on web pages, and on PDFs a site shows in its own viewer.
+
+00:00:57.880 --> 00:01:01.780
+Chrome's built-in PDF viewer still won't show an extension what you selected.
+
+00:01:01.800 --> 00:01:03.660
+I checked. Still sealed.
+
+00:01:03.680 --> 00:01:07.733
+It's in the tutorial too, with a practice article, so you can try it before you trust it.
+
+00:01:07.753 --> 00:01:12.349
+AnchorDiff. Free, open source, and now it goes back exactly where you point.
